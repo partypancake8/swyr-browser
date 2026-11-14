@@ -186,6 +186,15 @@ function detect(rootSelector, excludeSelector, kinds) {
       }
       if (want.has('overflow') && !clipsX && cs.display !== 'inline' && /nowrap|pre/.test(cs.whiteSpace) && el.scrollWidth > el.clientWidth + 1) {
         push('overflow', el, text, `text ${el.scrollWidth}px wide spills out of a ${el.clientWidth}px box`)
+        continue
+      }
+      // a fixed-height box (a pill, a button) whose text wrapped onto more lines than it holds
+      if (want.has('overflow') && !clipsY && cs.display !== 'inline' && textNode) {
+        const range = document.createRange()
+        range.selectNodeContents(textNode)
+        const tb = range.getBoundingClientRect()
+        const spill = Math.max(tb.bottom - r.bottom, r.top - tb.top)
+        if (tb.height > 0 && spill > 2) push('overflow', el, text, `text ${Math.round(tb.height)}px tall spills ${Math.round(spill)}px out of a ${Math.round(r.height)}px tall box`)
       }
     }
   }

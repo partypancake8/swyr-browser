@@ -58,6 +58,11 @@ const PLANTS = {
     bad: '<div style="width:80px;white-space:nowrap">a label that is far wider than its box</div>',
     good: '<div style="width:80px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:18px">a label that is far wider than its box</div>'
   },
+  'overflow-wrapped': {
+    kind: 'overflow',
+    bad: `<button style="${BTN};width:70px;height:28px">Make it yours</button>`,
+    good: `<button style="${BTN};height:28px;white-space:nowrap">Make it yours</button>`
+  },
   'low-contrast': {
     bad: '<p style="margin:0;color:#aaaaaa">light gray caption on white</p>',
     good: '<p style="margin:0;color:#3a3a3a">dark caption on white</p>'
@@ -65,6 +70,11 @@ const PLANTS = {
   offscreen: {
     bad: `<div style="position:fixed;top:300px;left:calc(100vw - 30px)"><button style="${BTN};width:90px">Cut off</button></div>`,
     good: `<div style="position:fixed;top:300px;left:20px"><button style="${BTN};width:90px">On screen</button></div>`
+  },
+  'offscreen-start': {
+    kind: 'offscreen',
+    bad: `<div style="display:flex;justify-content:center;gap:4px;width:120px;overflow-x:auto">${[1, 2, 3, 4, 5].map((n) => `<button style="${BTN};flex-shrink:0">Space ${n}</button>`).join('')}</div>`,
+    good: `<div style="display:flex;justify-content:safe center;gap:4px;width:120px;overflow-x:auto">${[1, 2, 3, 4, 5].map((n) => `<button style="${BTN};flex-shrink:0">Space ${n}</button>`).join('')}</div>`
   },
   overlap: {
     bad: `<div style="display:flex"><button style="${BTN}">First</button><button style="${BTN};margin-left:-16px">Second</button></div>`,
@@ -87,7 +97,7 @@ const PLANTS = {
 async function selftest() {
   await waitForJs(t, 'swyr://shell', `Boolean(document.querySelector('[data-section="today"]'))`, 'shell')
   const html = Object.entries(PLANTS)
-    .map(([k, v], i) => ['bad', 'good'].map((w, j) => `<div id="qa-${w}-${k}" style="position:fixed;left:${20 + j * 300}px;top:${10 + i * 40}px;width:260px">${v[w]}</div>`).join(''))
+    .map(([k, v], i) => ['bad', 'good'].map((w, j) => `<div id="qa-${w}-${k}" style="position:fixed;left:${20 + j * 300}px;top:${10 + i * 36}px;width:260px">${v[w]}</div>`).join(''))
     .join('')
   await jsIn(
     t,
@@ -96,15 +106,21 @@ async function selftest() {
   )
   const tested = []
   let ok = true
-  for (const kind of Object.keys(PLANTS)) {
-    const bad = await scan('swyr://shell', `#qa-bad-${kind}`)
-    const good = await scan('swyr://shell', `#qa-good-${kind}`)
+  const failed = new Set()
+  for (const [key, plant] of Object.entries(PLANTS)) {
+    const kind = plant.kind ?? key
+    const bad = await scan('swyr://shell', `#qa-bad-${key}`)
+    const good = await scan('swyr://shell', `#qa-good-${key}`)
     const caught = bad.some((f) => f.kind === kind)
     const clean = good.length === 0
-    console.log(`${caught && clean ? 'ok  ' : 'FAIL'} ${kind}: planted -> ${JSON.stringify(bad.map((f) => f.kind + ': ' + f.detail))}; control -> ${JSON.stringify(good.map((f) => f.kind + ': ' + f.detail))}`)
-    if (caught && clean) tested.push(kind)
-    else ok = false
+    console.log(`${caught && clean ? 'ok  ' : 'FAIL'} ${key}: planted -> ${JSON.stringify(bad.map((f) => f.kind + ': ' + f.detail))}; control -> ${JSON.stringify(good.map((f) => f.kind + ': ' + f.detail))}`)
+    if (!caught || !clean) {
+      failed.add(kind)
+      ok = false
+    } else if (!tested.includes(kind)) tested.push(kind)
   }
+  // a kind with any failing plant is not proven
+  for (const k of failed) if (tested.includes(k)) tested.splice(tested.indexOf(k), 1)
   await jsIn(t, 'swyr://shell', `document.getElementById('qa-plant').remove()`)
   const missing = KINDS.filter((k) => !tested.includes(k))
   if (missing.length) ok = false
