@@ -17,6 +17,7 @@ import { frontmostApp, type SourceApp } from './linkrules/SourceApp'
 import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installQuitGuard } from './util/QuitGuard'
+import { installPageDialogs } from './dialogs/PageDialogs'
 
 const TEST = process.env.SWYR_TEST === '1'
 
@@ -103,6 +104,7 @@ if (!gotLock) {
     setupDefaultSession()
     core = new Core()
     initPlatform(core)
+    installPageDialogs(core)
     core.commands.register('archive.runAuto', ({ core: c }, p) => runAutoArchive(c, typeof p.now === 'number' && Number.isFinite(p.now) ? p.now : undefined))
     const c0 = core
     registerUpdateCommands(core.commands, () => c0.store.notify()) // round 7: in-app updates

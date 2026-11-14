@@ -13,6 +13,7 @@ import { PreviewController } from '../views/PreviewView'
 import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
+import { forgetDialogs, onDialogOverlayClosed } from '../dialogs/PageDialogs'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -123,6 +124,7 @@ export class SwyrWindow {
     this.win.on('closed', () => {
       this.closed = true
       forgetPermissionPrompts(this)
+      forgetDialogs(this)
       if (this.boundsTimer) clearTimeout(this.boundsTimer)
       try {
         this.preview.dispose()
@@ -326,6 +328,7 @@ export class SwyrWindow {
     this.core.scheduleBroadcast()
     // a dismissed permission prompt denies once; one hidden behind another overlay comes back
     onPermissionOverlayClosed(this, closed.kind === 'permission' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
+    onDialogOverlayClosed(this, closed.kind === 'dialog' ? { kind: closed.kind, promptId: closed.promptId } : { kind: closed.kind })
   }
 
   toast(message: string): void {

@@ -178,6 +178,27 @@ export class TabViews {
       void core.commands.run('tab.new', { url, background: disposition === 'background-tab' }, this.w)
       return { action: 'deny' }
     })
+    // contents that went away on their own (a page closed after its beforeunload ran):
+    // the dead view leaves at once, and a tab whose page closed itself is closed too
+    wc.once('destroyed', () => {
+      if (this.w.closed || appQuitting() || this.views.get(id) !== view) return
+      if (this.attached.includes(id) && !this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(view)
+      this.attached = this.attached.filter((x) => x !== id)
+      this.views.delete(id)
+      this.runtime.delete(id)
+      this.revived.delete(id)
+      this.mru = this.mru.filter((x) => x !== id)
+      this.w.media.forget(id)
+      try {
+        extensionsService()?.tabRemoved(wc)
+      } catch {
+        /* the extensions host already let go of it */
+      }
+      setImmediate(() => {
+        if (core.store.state.items.some((i) => i.id === id)) void core.commands.run('tab.close', { id, force: true }, this.w).catch(() => undefined)
+      })
+      core.scheduleBroadcast()
+    })
     this.w.media.wire(id, wc)
     // clicking into a pane of the active split focuses that pane
     wc.on('focus', () => this.w.onTabFocus(id))
