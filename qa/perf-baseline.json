@@ -293,13 +293,13 @@
     }
   ],
   "after": {
-    "date": "2026-11-14T22:21:17.700Z",
+    "date": "2026-11-14T23:46:02.844Z",
     "runs": 3,
-    "label": "pass 2",
+    "label": "pass 2 merged; test launches never activate (LSUIElement copy of Electron)",
     "metrics": [
       {
         "name": "cold_start_ms",
-        "value": 358.9,
+        "value": 315.7,
         "unit": "ms",
         "better": "lower",
         "settings": {
@@ -316,7 +316,7 @@
       },
       {
         "name": "rss_1_tab_mb",
-        "value": 699.7,
+        "value": 694.8,
         "unit": "MB",
         "better": "lower",
         "settings": {
@@ -333,7 +333,7 @@
       },
       {
         "name": "rss_10_tabs_mb",
-        "value": 1484.5,
+        "value": 1485.6,
         "unit": "MB",
         "better": "lower",
         "settings": {
@@ -350,7 +350,7 @@
       },
       {
         "name": "rss_20_tabs_mb",
-        "value": 1486.6,
+        "value": 1484.4,
         "unit": "MB",
         "better": "lower",
         "settings": {
@@ -367,7 +367,7 @@
       },
       {
         "name": "idle_cpu_10_bg_tabs_pct",
-        "value": 21.5,
+        "value": 36.8,
         "unit": "% of one core",
         "better": "lower",
         "settings": {
@@ -384,7 +384,7 @@
       },
       {
         "name": "idle_cpu_10_bg_tabs_shown_pct",
-        "value": 5.1,
+        "value": 9.8,
         "unit": "% of one core",
         "better": "lower",
         "settings": {
@@ -486,7 +486,7 @@
       },
       {
         "name": "bg_tab_timer_hz_shown",
-        "value": 1.6,
+        "value": 1.3,
         "unit": "callbacks/s",
         "better": "lower",
         "settings": {
@@ -503,7 +503,7 @@
       },
       {
         "name": "rss_after_idle_unload_mb",
-        "value": 734.4,
+        "value": 730.5,
         "unit": "MB",
         "better": "lower",
         "settings": {
@@ -537,7 +537,7 @@
       },
       {
         "name": "tab_switch_ms",
-        "value": 4.2,
+        "value": 6.3,
         "unit": "ms",
         "better": "lower",
         "settings": {
@@ -554,7 +554,7 @@
       },
       {
         "name": "command_bar_open_ms",
-        "value": 4.3,
+        "value": 6.9,
         "unit": "ms",
         "better": "lower",
         "settings": {
@@ -588,7 +588,7 @@
       },
       {
         "name": "rss_after_close_mb",
-        "value": 754.6,
+        "value": 749.8,
         "unit": "MB",
         "better": "lower",
         "settings": {
@@ -605,7 +605,7 @@
       },
       {
         "name": "quit_ms",
-        "value": 41,
+        "value": 56.2,
         "unit": "ms",
         "better": "lower",
         "settings": {
@@ -622,7 +622,7 @@
       },
       {
         "name": "quit_in_app_ms",
-        "value": 4,
+        "value": 10,
         "unit": "ms",
         "better": "info",
         "settings": {
@@ -639,7 +639,7 @@
       },
       {
         "name": "heavy_tab_switch_ms",
-        "value": 5.3,
+        "value": 8.2,
         "unit": "ms",
         "better": "lower",
         "settings": {
@@ -690,7 +690,7 @@
       },
       {
         "name": "heavy_state_json_kb",
-        "value": 3395.6,
+        "value": 3395.7,
         "unit": "KB",
         "better": "lower",
         "settings": {
@@ -1059,6 +1059,489 @@
           "settings": {
             "build": "production (electron-vite build, out/)",
             "window": "hidden (SWYR_TEST=1)",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "tab views kept loaded with 20 tabs open"
+          }
+        }
+      ]
+    },
+    {
+      "date": "2026-11-14T22:21:17.700Z",
+      "runs": 3,
+      "label": "pass 2",
+      "metrics": [
+        {
+          "name": "cold_start_ms",
+          "value": 358.9,
+          "unit": "ms",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "spawn until shell and overlay loaded and idle"
+          }
+        },
+        {
+          "name": "rss_1_tab_mb",
+          "value": 699.7,
+          "unit": "MB",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "sum of working set over app.getAppMetrics(), 1 fixture tab"
+          }
+        },
+        {
+          "name": "rss_10_tabs_mb",
+          "value": 1484.5,
+          "unit": "MB",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "same, 10 fixture tabs opened"
+          }
+        },
+        {
+          "name": "rss_20_tabs_mb",
+          "value": 1486.6,
+          "unit": "MB",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "same, 20 fixture tabs opened"
+          }
+        },
+        {
+          "name": "idle_cpu_10_bg_tabs_pct",
+          "value": 21.5,
+          "unit": "% of one core",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "30 s idle, 1 active + 10 background fixture tabs, hidden window under Playwright. HARNESS ARTIFACT for background tabs: Playwright focus emulation keeps every page captured and visible, so nothing is throttled here; real use is idle_cpu_10_bg_tabs_shown_pct"
+          }
+        },
+        {
+          "name": "idle_cpu_10_bg_tabs_shown_pct",
+          "value": 5.1,
+          "unit": "% of one core",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "30 s idle, 1 active + 10 loaded background fixture tabs, window shown off screen, no Playwright (P-001)"
+          }
+        },
+        {
+          "name": "bg_tab_visibility_hidden_count",
+          "value": 10,
+          "unit": "tabs",
+          "better": "higher",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "of 10 loaded background tabs in the shown window, how many report document.visibilityState \"hidden\""
+          }
+        },
+        {
+          "name": "fg_tab_visible_shown",
+          "value": 1,
+          "unit": "tabs",
+          "better": "higher",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "control: 1 when the active tab of the shown window reports \"visible\""
+          }
+        },
+        {
+          "name": "bg_opened_tab_hidden_shown",
+          "value": 1,
+          "unit": "tabs",
+          "better": "higher",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "1 when a tab opened in the background (never on screen) reports \"hidden\" in the shown window"
+          }
+        },
+        {
+          "name": "fg_tab_raf_per_s_shown",
+          "value": 60,
+          "unit": "frames/s",
+          "better": "info",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "requestAnimationFrame callbacks per second in the active tab of the shown window (control)"
+          }
+        },
+        {
+          "name": "bg_tab_raf_per_s_shown",
+          "value": 0,
+          "unit": "frames/s",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "median requestAnimationFrame callbacks per second over the 10 background tabs of the shown window"
+          }
+        },
+        {
+          "name": "bg_tab_timer_hz_shown",
+          "value": 1.6,
+          "unit": "callbacks/s",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "median 10 ms setInterval callbacks per second over the 10 background tabs of the shown window (100 unthrottled)"
+          }
+        },
+        {
+          "name": "rss_after_idle_unload_mb",
+          "value": 734.4,
+          "unit": "MB",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "total working set with 20 fixture tabs opened, after the background tabs passed the unload time (SWYR_TAB_UNLOAD_MS=8000)"
+          }
+        },
+        {
+          "name": "loaded_views_after_unload",
+          "value": 1,
+          "unit": "views",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "tab views still loaded after the unload time, of 20 tabs (the active one expected)"
+          }
+        },
+        {
+          "name": "tab_switch_ms",
+          "value": 4.2,
+          "unit": "ms",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "median of 20 switches among 4 warm tabs, until the sidebar row is active"
+          }
+        },
+        {
+          "name": "command_bar_open_ms",
+          "value": 4.3,
+          "unit": "ms",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "median of 10 opens, until the command input has focus"
+          }
+        },
+        {
+          "name": "live_webcontents_after_close",
+          "value": 3,
+          "unit": "webContents",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "live webContents after closing 19 of 20 tabs (shell, overlay, 1 tab expected)"
+          }
+        },
+        {
+          "name": "rss_after_close_mb",
+          "value": 754.6,
+          "unit": "MB",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "total working set 3 s after closing 19 of 20 tabs"
+          }
+        },
+        {
+          "name": "quit_ms",
+          "value": 41,
+          "unit": "ms",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "app.quit() until the main process exits, 1 tab left open"
+          }
+        },
+        {
+          "name": "quit_in_app_ms",
+          "value": 4,
+          "unit": "ms",
+          "better": "info",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "app.quit() until the main process runs its exit handlers (the rest of quit_ms is process teardown)"
+          }
+        },
+        {
+          "name": "heavy_tab_switch_ms",
+          "value": 5.3,
+          "unit": "ms",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "tab switch as above, returning-user profile (60 pinned tabs, 2000 archive entries)"
+          }
+        },
+        {
+          "name": "heavy_main_cpu_10_opens_s",
+          "value": 0.3,
+          "unit": "CPU s",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "main process CPU seconds while 10 tabs open and load, returning-user profile"
+          }
+        },
+        {
+          "name": "heavy_ui_cpu_10_opens_s",
+          "value": 0.1,
+          "unit": "CPU s",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "shell + overlay renderer CPU seconds while 10 tabs open and load, returning-user profile"
+          }
+        },
+        {
+          "name": "heavy_state_json_kb",
+          "value": 3395.6,
+          "unit": "KB",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "state.json size, returning-user profile"
+          }
+        },
+        {
+          "name": "state_writes_60s_idle",
+          "value": 0,
+          "unit": "writes",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "state.json replacements during 60 s idle, 11 tabs"
+          }
+        },
+        {
+          "name": "state_json_kb",
+          "value": 4.7,
+          "unit": "KB",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "state.json size after the idle window, 11 tabs"
+          }
+        },
+        {
+          "name": "loaded_views_at_idle",
+          "value": 8,
+          "unit": "views",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
+            "warmTabs": "app default (SWYR_WARM_TABS unset)",
+            "rendererProcessLimit": "64",
+            "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
+            "switches": "Playwright automation switches that stop background throttling removed (qa/perf-switches.cjs)",
+            "pages": "qa/fixtures/perf/page.html over 127.0.0.1 (timers + CSS animation)",
+            "adblockLists": "full",
+            "how": "tab views kept loaded during the idle window (of 11 tabs)"
+          }
+        },
+        {
+          "name": "loaded_views_at_20",
+          "value": 8,
+          "unit": "views",
+          "better": "lower",
+          "settings": {
+            "build": "production (electron-vite build, out/)",
+            "window": "hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright",
             "warmTabs": "app default (SWYR_WARM_TABS unset)",
             "rendererProcessLimit": "64",
             "userData": "fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)",
