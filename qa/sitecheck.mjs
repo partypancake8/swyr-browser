@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { ensureBuilt, outDir, repo, tempProfile } from './lib.mjs'
+import { testElectron } from '../tests/harness.mjs'
 import { watchdog } from './watchdog.mjs'
 
 watchdog('sitecheck', 5)
@@ -21,7 +22,8 @@ fs.mkdirSync(outDir, { recursive: true })
 const file = path.join(outDir, 'sitecheck-results.json')
 fs.rmSync(file, { force: true })
 
-const electron = path.join(repo, 'node_modules/electron/dist/Electron.app/Contents/MacOS/Electron')
+// the test copy of Electron: no Dock icon and no activation from the moment it starts
+const electron = testElectron()
 const env = { ...process.env, SWYR_TEST: '1', SWYR_SKIP_ONBOARDING: '1', SWYR_USER_DATA: tempProfile('sitecheck'), SWYR_SITECHECK: file }
 delete env.SWYR_AUDIO // pages stay muted
 const child = spawn(electron, [path.join(repo, 'out/main/index.js')], { env, stdio: ['ignore', 'pipe', 'pipe'] })

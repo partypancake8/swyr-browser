@@ -2,6 +2,10 @@
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { startFocusGuard } from '../qa/focus-guard.mjs'
+
+// nothing the tests start may take focus or put a window on screen (qa/out/focus-guard-test.json)
+startFocusGuard('test')
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 for (const file of ['unit.mjs', 'platform-unit.mjs', 'unit-3a.mjs', 'livefolders-unit.mjs', 'quit-unit.mjs', 'e2e.mjs', 'e2e-sidebar.mjs', 'views.mjs', 'platform-e2e.mjs', 'documents-e2e.mjs', 'round3c-e2e.mjs', 'updater.mjs', 'security.mjs', 'parity.mjs']) {

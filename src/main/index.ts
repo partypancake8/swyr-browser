@@ -17,8 +17,11 @@ import { frontmostApp, type SourceApp } from './linkrules/SourceApp'
 import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installQuitGuard } from './util/QuitGuard'
+import { installNoFocus } from './test/NoFocus'
 
 const TEST = process.env.SWYR_TEST === '1'
+// test runs never activate, show a Dock icon or put anything on screen; first, before the app finishes launching
+if (TEST) installNoFocus()
 
 app.setName('swyr')
 // development runs (electron out/main/index.js) report swyr's version, not Electron's, so the About panel and
@@ -97,7 +100,6 @@ if (!gotLock) {
   })
 
   app.whenReady().then(() => {
-    if (TEST) app.dock?.hide()
     // round 3c: About panel and the dock icon in development (swyr never adds itself as a login item)
     setupAppIdentity(TEST)
     setupDefaultSession()

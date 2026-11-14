@@ -3,6 +3,7 @@
 // the extensions library creates, gets the navigation and window.open policy from urlPolicy.ts.
 import { app, session, type Session, type WebContents, type WebPreferences } from 'electron'
 import { isInternal, schemeOf, webContentMayNavigate, webContentMayOpen } from './urlPolicy'
+import { testPrefs } from '../test/NoFocus'
 
 /** the web preferences every webContents in swyr runs with */
 export const SECURE_PREFS = {
@@ -19,9 +20,9 @@ export const SECURE_PREFS = {
   safeDialogs: true
 } as const satisfies WebPreferences
 
-/** a view's own preferences with the secure ones on top (they always win) */
+/** a view's own preferences with the secure ones on top (they always win); test runs add their no-dialog prefs */
 export function securePrefs(prefs: WebPreferences = {}): WebPreferences {
-  return { ...prefs, ...SECURE_PREFS }
+  return { ...prefs, ...SECURE_PREFS, ...testPrefs() }
 }
 
 /** Chromium's dictionary server, the one Electron uses by default */
