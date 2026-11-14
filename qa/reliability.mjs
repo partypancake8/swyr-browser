@@ -26,8 +26,12 @@ async function check(name, fn) {
 // local pages, so nothing here needs the network
 const server = http.createServer((req, res) => {
   const n = decodeURIComponent((req.url || '/').slice(1)) || 'root'
-  res.writeHead(200, { 'content-type': 'text/html' })
-  res.end(`<!doctype html><title>Page ${n}</title><h1>Page ${n}</h1>`)
+  // the burst pages answer slowly, so a tab is still on its first load when the next ones open
+  const delay = n.startsWith('burst') ? 400 + Math.floor(Math.random() * 400) : 0
+  setTimeout(() => {
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end(`<!doctype html><title>Page ${n}</title><h1>Page ${n}</h1>`)
+  }, delay)
 })
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const P = (n) => `http://127.0.0.1:${server.address().port}/${n}`
@@ -196,6 +200,40 @@ await check('tab renderer crash leaves the window usable', async () => {
     await t.waitFor((s) => s.items.some((i) => i.title === 'Page aftercrash'), 'tab after crash', 15000)
     const shell = await jsIn(t, 'swyr://shell', '1 + 1')
     return { pass: shell === 2, detail: 'renderer killed, new tab loads, shell responsive' }
+  } finally {
+    await t.close()
+  }
+})
+
+// (h) bug 4: tabs opened in a quick burst all end with their page title, and the warm cache stays within its cap
+await check('burst of 12 tabs keeps every title', async () => {
+  const t = await launch({ userData: tempProfile('rel-burst') })
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'first window')
+    await t.waitIdle()
+    const ids = []
+    let maxLoaded = 0
+    for (let i = 1; i <= 12; i++) {
+      ids.push(await t.dispatch('tab.new', { url: P('burst' + i) }))
+      maxLoaded = Math.max(maxLoaded, (await t.state()).windows[0].loaded.length)
+    }
+    const want = (i) => 'Page burst' + (i + 1)
+    let s
+    try {
+      s = await t.waitFor((s) => ids.every((id, i) => s.items.find((x) => x.id === id)?.title === want(i)), 'burst titles', 20000)
+    } catch {
+      s = await t.state()
+    }
+    const wrong = ids.map((id, i) => [i, s.items.find((x) => x.id === id)]).filter(([i, it]) => it?.title !== want(i))
+    // the rows on screen say the same
+    const rows = await jsIn(t, 'swyr://shell', `${JSON.stringify(ids)}.map((id) => document.querySelector('[data-item-id="' + id + '"]')?.innerText.trim() ?? null)`)
+    const badRows = Array.isArray(rows) ? rows.filter((r, i) => !r || !r.includes(want(i))) : ['no shell']
+    maxLoaded = Math.max(maxLoaded, s.windows[0].loaded.length)
+    const pass = wrong.length === 0 && badRows.length === 0 && maxLoaded <= 8
+    return {
+      pass,
+      detail: `${12 - wrong.length}/12 titles${wrong.length ? ' (missing: ' + wrong.map(([i, it]) => `${i + 1}=${JSON.stringify(it?.title ?? null)}`).join(', ') + ')' : ''}; rows wrong: ${badRows.length ? JSON.stringify(badRows).slice(0, 200) : 'none'}; most views loaded at once: ${maxLoaded} (cap 8)`
+    }
   } finally {
     await t.close()
   }

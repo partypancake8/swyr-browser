@@ -40,7 +40,7 @@ export const READER_CSS = String.raw`
   font: 600 13px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: var(--r-fg);
 }
 #swyr-reader .swyr-reader-bar .spacer { flex: 1; }
-#swyr-reader .swyr-reader-bar .name { font-weight: 600; opacity: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
+#swyr-reader .swyr-reader-bar .name { font-weight: 600; opacity: 1; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
 #swyr-reader button {
   all: unset; cursor: default; padding: 7px 11px; border-radius: 8px; background: var(--r-btn); color: var(--r-fg);
   font: 600 13px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;

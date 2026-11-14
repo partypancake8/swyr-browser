@@ -398,15 +398,15 @@ function Onboarding(): ReactNode {
     await invoke('onboarding.complete', { themeColors: chosen, adblock: ad, archiveAfter: arch, favorites: WEB_APPS.filter((a) => apps.includes(a.url)) })
   }
   return (
-    <SpaceBackground space={preview} dark={isDark(theme, systemDark)} className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-8">
+    <SpaceBackground space={preview} dark={isDark(theme, systemDark)} className="flex h-full flex-col items-center justify-center-safe overflow-y-auto px-6 py-8">
       <div className="w-full max-w-[780px]">
-        <ol className="mb-4 flex items-center justify-center gap-2" aria-label="Steps">
+        <ol className="mb-4 flex flex-wrap items-center justify-center gap-2" aria-label="Steps">
           {STEPS.map((s, i) => (
             <li key={s}>
               <button
                 onClick={() => setStep(i)}
                 aria-current={i === step ? 'step' : undefined}
-                className={`flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold ${i === step ? 'bg-[var(--card)]' : 'bg-[var(--tile)] hover:bg-[var(--tile-active)]'}`}
+                className={`flex h-8 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-[12.5px] font-semibold ${i === step ? 'bg-[var(--card)]' : 'bg-[var(--tile)] hover:bg-[var(--tile-active)]'}`}
               >
                 <span className={`flex h-4.5 w-4.5 items-center justify-center rounded-full text-[11px] font-bold ${i < step ? 'bg-[var(--fg)] text-[var(--content)]' : ''}`}>
                   {i < step ? <Check size={11} strokeWidth={3} /> : i + 1}

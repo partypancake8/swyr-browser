@@ -56,7 +56,7 @@ function SpaceButton({ space, index, count, active }: { space: Space; index: num
 export function SpaceSwitcher({ vs }: { vs: ViewState }): ReactNode {
   const spaces = windowSpaces(vs.state, vs.window.activeSpaceId)
   return (
-    <div className="flex min-w-0 flex-1 items-center justify-center gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]" role="tablist" aria-label="Spaces">
+    <div className="flex min-w-0 flex-1 items-center justify-center-safe gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]" role="tablist" aria-label="Spaces">
       <SortableContext items={spaces.map((s) => spaceDndId(s.id))} strategy={horizontalListSortingStrategy}>
         {spaces.map((s, i) => (
           <SpaceButton key={s.id} space={s} index={i} count={spaces.length} active={s.id === vs.window.activeSpaceId} />

@@ -28,7 +28,7 @@ export function FindBar({ query, active, matches, replace }: Props): ReactNode {
     <div className="flex h-full w-full items-center p-1">
       <div
         className="flex h-full w-full flex-col justify-center gap-1 rounded-xl border border-[var(--card-border)] bg-[var(--card)] py-1 pl-3 pr-1"
-        style={{ boxShadow: 'var(--shadow)' }}
+        style={{ boxShadow: 'var(--shadow-tight)' }}
       >
         <div className="flex min-h-9 items-center gap-1">
           <input
@@ -36,7 +36,7 @@ export function FindBar({ query, active, matches, replace }: Props): ReactNode {
             value={value}
             placeholder="Find in page"
             aria-label="Find"
-            className="min-w-0 flex-1 bg-transparent text-[13px] font-medium outline-none placeholder:text-(color:--fg) placeholder:opacity-75"
+            className="h-8 min-w-0 flex-1 bg-transparent text-[13px] font-medium outline-none placeholder:text-(color:--fg) placeholder:opacity-75"
             onChange={(e) => {
               setValue(e.target.value)
               void invoke('find.update', { query: e.target.value })
@@ -63,7 +63,7 @@ export function FindBar({ query, active, matches, replace }: Props): ReactNode {
               value={replacement}
               placeholder="Replace with"
               aria-label="Replace with"
-              className="min-w-0 flex-1 bg-transparent text-[13px] font-medium outline-none placeholder:text-(color:--fg) placeholder:opacity-75"
+              className="h-8 min-w-0 flex-1 bg-transparent text-[13px] font-medium outline-none placeholder:text-(color:--fg) placeholder:opacity-75"
               onChange={(e) => setReplacement(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') run(e.shiftKey)

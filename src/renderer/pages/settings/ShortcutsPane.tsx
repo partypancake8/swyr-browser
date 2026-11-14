@@ -49,7 +49,7 @@ export function ShortcutsPane({ vs }: { vs: ViewState }): ReactNode {
   return (
     <>
       <div className="mb-3 flex items-center gap-3" data-setting="shortcutsFilter">
-        <label className={`flex flex-1 items-center gap-2 ${inputClass}`}>
+        <label className={`flex min-w-0 flex-1 items-center gap-2 ${inputClass}`}>
           <Search size={14} />
           <input className="min-w-0 flex-1 bg-transparent outline-none" placeholder="Filter shortcuts" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Filter shortcuts" />
         </label>

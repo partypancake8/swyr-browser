@@ -125,9 +125,23 @@ export function TabRow({ item, depth, vs, space }: { item: Item; depth: number; 
   const split = item.kind === 'split'
   const showClose = item.section === 'today' || loaded || split
   const title = split ? splitTitle(item, vs) : itemTitle(item)
+  // the active row is kept in view: a tab activated from elsewhere (command bar, a new tab, a shortcut) could sit
+  // below the end of a long list, under the footer
+  const rowEl = useRef<HTMLDivElement | null>(null)
+  const dndRef = dnd.ref
+  const setRow = useCallback(
+    (el: HTMLDivElement | null) => {
+      rowEl.current = el
+      dndRef(el)
+    },
+    [dndRef]
+  )
+  useEffect(() => {
+    if (active) rowEl.current?.scrollIntoView({ block: 'nearest' })
+  }, [active])
   return (
     <div
-      ref={dnd.ref}
+      ref={setRow}
       {...dnd.attributes}
       {...dnd.listeners}
       {...(renaming ? {} : dnd.nativeDrag)}
