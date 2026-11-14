@@ -15,8 +15,12 @@
   --accent: #1d5c8f;
   --backdrop: rgba(17, 18, 22, 0.18);
   --shadow: 0 1px 2px rgba(17, 18, 22, 0.12), 0 6px 18px rgba(17, 18, 22, 0.08);
+  /* for a card in an overlay view only a few px larger than the card (find bar, toast): a wider shadow is cut off
+     square at the view's edge */
+  --shadow-tight: 0 1px 3px rgba(17, 18, 22, 0.16);
   --space-bg: #f1f1f1;
   --danger: #b42318;
+  --scroll-thumb: rgba(21, 23, 28, 0.24);
   color-scheme: light;
 }
 
@@ -35,7 +39,9 @@
   --accent: #8cc4f0;
   --backdrop: rgba(0, 0, 0, 0.32);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.3);
+  --shadow-tight: 0 1px 3px rgba(0, 0, 0, 0.5);
   --danger: #ff8a80;
+  --scroll-thumb: rgba(255, 255, 255, 0.24);
   color-scheme: dark;
 }
 
@@ -55,6 +61,13 @@
     -webkit-font-smoothing: antialiased;
     user-select: none;
     overflow: hidden;
+  }
+
+  /* with scroll bars set to always show, a classic bar's opaque track drew a light or dark band down the sidebar
+     and the pages; the thumb alone stays, on a clear track */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) transparent;
   }
 
   button {
@@ -195,17 +208,24 @@
     background: var(--row-hover);
   }
 
+  /* the input is a 20px tall target; the 4px track is drawn inside it (a 4px input was a 4px click target) */
   .slider {
     -webkit-appearance: none;
     appearance: none;
+    height: 20px;
+    background: transparent;
+    outline: none;
+  }
+
+  .slider::-webkit-slider-runnable-track {
     height: 4px;
     border-radius: 4px;
     background: var(--select);
-    outline: none;
   }
 
   .slider::-webkit-slider-thumb {
     -webkit-appearance: none;
+    margin-top: -6px;
     width: 16px;
     height: 16px;
     border-radius: 50%;

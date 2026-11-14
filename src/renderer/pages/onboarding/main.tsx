@@ -398,7 +398,7 @@ function Onboarding(): ReactNode {
     await invoke('onboarding.complete', { themeColors: chosen, adblock: ad, archiveAfter: arch, favorites: WEB_APPS.filter((a) => apps.includes(a.url)) })
   }
   return (
-    <SpaceBackground space={preview} dark={isDark(theme, systemDark)} className="flex h-full flex-col items-center justify-center overflow-y-auto px-6 py-8">
+    <SpaceBackground space={preview} dark={isDark(theme, systemDark)} className="flex h-full flex-col items-center justify-center-safe overflow-y-auto px-6 py-8">
       <div className="w-full max-w-[780px]">
         <ol className="mb-4 flex items-center justify-center gap-2" aria-label="Steps">
           {STEPS.map((s, i) => (
