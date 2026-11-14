@@ -17,13 +17,14 @@ export function Section({ title, children, note, setting }: { title: string; chi
 
 export function Row({ label, detail, children, setting }: { label: ReactNode; detail?: ReactNode; children?: ReactNode; setting?: string }): ReactNode {
   return (
-    <div data-setting={setting} className="flex min-h-[52px] items-center justify-between gap-4 border-b border-[var(--card-border)] px-4 py-2.5 last:border-b-0">
-      <div className="min-w-[8rem]">
+    <div data-setting={setting} className="flex min-h-[52px] flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[var(--card-border)] px-4 py-2.5 last:border-b-0">
+      <div className="min-w-0 flex-[1_1_8rem]">
         <div className="text-[14px] font-semibold">{label}</div>
         {detail && <div className="mt-0.5 text-[12.5px] leading-snug">{detail}</div>}
       </div>
-      {/* controls wider than the row wrap onto more lines instead of running over the label and out of the card */}
-      {children !== undefined && <div className="flex flex-wrap items-center justify-end gap-2">{children}</div>}
+      {/* when the row is too narrow the controls move under the label, and wrap among themselves, instead of
+          running over the label and out of the card */}
+      {children !== undefined && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{children}</div>}
     </div>
   )
 }
