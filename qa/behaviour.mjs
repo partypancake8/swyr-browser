@@ -866,6 +866,9 @@ try {
     await inWin(privateWin, 'window.close')
     s = await t.waitFor((s) => s.windows.filter((w) => w.kind === 'main').length === 1, 'back to one window', 8000)
     assert.ok(!s.items.some((i) => (i.url || '').includes('w=private')), 'the private tabs went with their window')
+    await sleep(800)
+    s = await t.state()
+    assert.ok(s.items.some((i) => i.id === other.id), 'the tab the closed window showed is still in the sidebar: ' + JSON.stringify(s.archive.filter((a) => a.item.id === other.id).map((a) => a.reason)))
   })
 
   // ----- media
