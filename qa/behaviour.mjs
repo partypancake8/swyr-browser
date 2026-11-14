@@ -28,9 +28,37 @@ function save() {
   fs.writeFileSync(resultsFile, JSON.stringify({ checks }, null, 2) + '\n')
 }
 
+// An app that goes away mid-run (it crashed, or someone quit it) is reported as that, loudly, and the suite stops:
+// otherwise the check that was running and every one after it would fail with misleading timeouts.
+let unexpectedExit = null
+const expectedExits = new WeakSet()
+/** watch a launched app for an exit nobody asked for; its close() and expectExit() mark the exits that are fine */
+function watchExit(handle, label) {
+  const proc = handle.app.process()
+  const close = handle.close
+  handle.close = () => (expectedExits.add(proc), close())
+  handle.expectExit = () => expectedExits.add(proc)
+  proc.once('exit', (code, signal) => {
+    if (!expectedExits.has(proc) && !unexpectedExit) unexpectedExit = { label, pid: proc.pid, code, signal }
+  })
+  return handle
+}
+/** when the app exited unexpectedly: record it against the check that was running, save and exit non-zero */
+async function stopIfAppGone(during) {
+  if (!unexpectedExit) await sleep(300) // the exit event can trail the failed call by a moment
+  if (!unexpectedExit) return
+  const u = unexpectedExit
+  const detail = `app exited unexpectedly (${u.label} app, pid ${u.pid}, ${u.signal ? 'signal ' + u.signal : 'exit code ' + u.code}) during "${during}"; the remaining checks did not run`
+  checks.push({ name: 'app exited unexpectedly', group: 'session', pass: false, detail })
+  save()
+  console.log(`behaviour: FAIL ${detail}`)
+  server.close()
+  process.exit(1)
+}
+
 let t
 try {
-  t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
+  t = watchExit(await launch({ log: process.env.SWYR_TEST_LOG === '1' }), 'main')
 } catch (err) {
   checks.push({ name: 'app launches', group: 'session', pass: false, detail: String(err?.message ?? err).slice(0, 400) })
   save()
@@ -109,6 +137,7 @@ async function check(group, name, fn) {
     checks.push({ name, group, pass: true, detail: (detail ? String(detail) + '; ' : '') + `${Date.now() - t0} ms` })
     console.log(`PASS ${name}`)
   } catch (err) {
+    await stopIfAppGone(name)
     const detail = String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 500)
     checks.push({ name, group, pass: false, detail })
     console.log(`FAIL ${name}: ${detail}`)
@@ -1099,11 +1128,13 @@ try {
     await t.waitIdle()
     await sleep(800)
     return t.state()
-  })().catch((err) => {
+  })().catch(async (err) => {
+    await stopIfAppGone('session: setting up tabs for the relaunch')
     checks.push({ name: 'session: setting up tabs for the relaunch', group: 'session', pass: false, detail: String(err?.message ?? err).slice(0, 400) })
     return null
   })
 } catch (err) {
+  await stopIfAppGone('suite ran to the end')
   checks.push({ name: 'suite ran to the end', group: 'session', pass: false, detail: String(err?.stack ?? err).slice(0, 500) })
   save()
 } finally {
@@ -1129,7 +1160,7 @@ function sameSession(before, after) {
   assert.ok(a.items.some((x) => / \| pinned \| /.test(x)) && a.items.some((x) => x.includes(' | folder | ')) && a.items.some((x) => / \| split \| /.test(x)), 'the profile had pinned tabs, a folder and a split')
 }
 async function relaunch(label) {
-  const t2 = await launch({ userData: t.userData })
+  const t2 = watchExit(await launch({ userData: t.userData }), label)
   const s = await t2.waitFor((s) => s.windows?.length >= 1 && s.items.length > 0, label + ': state after relaunch')
   return { t2, s }
 }
@@ -1170,6 +1201,7 @@ if (sessionBefore) {
     await t2.waitFor((x) => x.items.find((i) => i.id === id)?.title === 'BeforeKill', 'loaded', 8000)
     await sleep(1200)
     const pid = t2.app.process().pid
+    t2.expectExit()
     process.kill(pid, 'SIGKILL')
     await new Promise((r) => (t2.app.process().exitCode !== null ? r() : t2.app.process().once('exit', r)))
     const { t2: t3, s: after } = await relaunch('after kill')
