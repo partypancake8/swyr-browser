@@ -248,8 +248,11 @@ export class TabViews {
     }
   }
 
-  /** bookkeeping for a view whose contents closed on their own (unloaded): the item stays, its view and runtime go */
-  private forget(id: string, v: WebContentsView): void {
+  /**
+   * bookkeeping for a view whose contents closed on their own: its view and runtime go (the item stays);
+   * reloadIfShown: an unloaded tab that was selected while it was closing loads again in place
+   */
+  private forget(id: string, v: WebContentsView, reloadIfShown: boolean): void {
     if (this.views.get(id) !== v) return
     const wasAttached = this.attached.includes(id)
     if (wasAttached) {
@@ -263,9 +266,13 @@ export class TabViews {
     this.hiddenSince.delete(id)
     this.mru = this.mru.filter((x) => x !== id)
     this.w.media.forget(id)
-    extensionsService()?.tabRemoved(v.webContents)
+    try {
+      extensionsService()?.tabRemoved(v.webContents)
+    } catch {
+      /* the extensions host already let go of it */
+    }
     // selected again while it was closing: it loads again in place
-    if (wasAttached) {
+    if (wasAttached && reloadIfShown) {
       const item = this.w.core.store.state.items.find((i) => i.id === id)
       if (item) this.ensure(item)
       this.w.layout()
@@ -313,9 +320,19 @@ export class TabViews {
   private wire(id: string, view: WebContentsView): void {
     const wc = view.webContents
     const core = this.w.core
-    // contents that closed while the view is still this tab's (unloaded): the view goes, the tab stays
+    // contents that went away while the view is still this tab's: the dead view leaves at once. An unloaded tab
+    // stays (and loads again in place if it was selected meanwhile); a popup closed by script takes its tab along;
+    // a page closed after its beforeunload ran leaves the closing to whoever asked (PageDialogs.closeAsking)
     wc.once('destroyed', () => {
-      if (!appQuitting() && !this.w.closed) this.forget(id, view)
+      if (appQuitting() || this.w.closed || this.views.get(id) !== view) return
+      const unloaded = this.unloading.has(id)
+      this.forget(id, view, unloaded)
+      if (!unloaded && popupContents.has(wc)) {
+        setImmediate(() => {
+          if (this.w.closed || this.w.win.isDestroyed() || appQuitting()) return
+          if (core.store.state.items.some((i) => i.id === id)) void core.commands.run('tab.close', { id, force: true }, this.w).catch(() => undefined)
+        })
+      }
     })
     const item = (): Item | undefined => core.store.state.items.find((i) => i.id === id)
     const rt = (): TabRuntime | undefined => this.runtime.get(id)
@@ -390,30 +407,6 @@ export class TabViews {
       }
       // a foreground tab on the contents Chromium made, so the opener keeps its handle to the popup
       return popupTab(core, this.w, id, url)
-    })
-    // contents that went away on their own (a popup closed by script, a page closed after its beforeunload ran, the
-    // views of a window being closed): the dead view leaves at once, and a popup closed by script takes its tab along
-    wc.once('destroyed', () => {
-      if (this.w.closed || appQuitting() || this.views.get(id) !== view) return
-      if (this.attached.includes(id) && !this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(view)
-      this.attached = this.attached.filter((x) => x !== id)
-      this.views.delete(id)
-      this.runtime.delete(id)
-      this.revived.delete(id)
-      this.mru = this.mru.filter((x) => x !== id)
-      this.w.media.forget(id)
-      try {
-        extensionsService()?.tabRemoved(wc)
-      } catch {
-        /* the extensions host already let go of it */
-      }
-      if (popupContents.has(wc)) {
-        setImmediate(() => {
-          if (this.w.closed || this.w.win.isDestroyed() || appQuitting()) return
-          if (core.store.state.items.some((i) => i.id === id)) void core.commands.run('tab.close', { id, force: true }, this.w).catch(() => undefined)
-        })
-      }
-      core.scheduleBroadcast()
     })
     this.w.media.wire(id, wc)
     // clicking into a pane of the active split focuses that pane
