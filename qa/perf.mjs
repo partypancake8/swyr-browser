@@ -110,12 +110,13 @@ const round = (v, d = 1) => Math.round(v * 10 ** d) / 10 ** d
  * CPU metrics depend on what else the Mac is doing: on a busy machine swyr's processes share cores and land on
  * efficiency cores, and the same idle work costs more CPU time. Every CPU window therefore also measures the CPU
  * used outside the app at the same moment (all cores' busy time from os.cpus() minus the app's own CPU time). A
- * window with more than BUSY_CORES of outside load is measured again, up to 3 times; a CPU metric with no quiet
+ * window with more than BUSY_CORES cores of outside load is measured again, up to 3 times; a CPU metric with no quiet
  * window in any run is reported "noisy" and does not fail --compare. A regression measured on a quiet machine still
  * fails it. The load-independent counters (hidden tabs, frames and timer callbacks per second, loaded views, RSS,
  * state writes) are gated as before.
  */
-const BUSY_CORES = Number(process.env.SWYR_PERF_BUSY_CORES) || 1
+// a quiet desktop (window server, terminal, a browser, menu bar apps) already keeps about two cores busy
+const BUSY_CORES = Number(process.env.SWYR_PERF_BUSY_CORES) || 3
 const BUSY_RETRIES = 3
 const busyCoreSeconds = () => os.cpus().reduce((a, c) => a + (c.times.user + c.times.nice + c.times.sys + c.times.irq) / 1000, 0)
 const cpuDelta = (m0, m1) => {
