@@ -106,7 +106,7 @@ export class Adblock {
 
   /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while after launch */
   private scheduleRefresh(cachePath: string): void {
-    let age = 0
+    let age: number
     try {
       age = Date.now() - fs.statSync(cachePath).mtimeMs
     } catch {
