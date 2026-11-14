@@ -293,7 +293,7 @@ function ProfilesPane({ vs }: { vs: ViewState }): ReactNode {
                 </Button>
               </>
             ) : (
-              <Button kind="danger" className={profiles.length < 2 ? 'invisible' : ''} onClick={() => setConfirm(pr.id)}>
+              <Button kind="danger" className={profiles.length < 2 ? 'hidden' : ''} onClick={() => setConfirm(pr.id)}>
                 Delete…
               </Button>
             )}
