@@ -12,7 +12,7 @@ import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { hasGesture } from '../security/UserGesture'
-import { popupTab } from '../commands/popups'
+import { popupContents, popupTab } from '../commands/popups'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -189,8 +189,8 @@ export class TabViews {
       // a foreground tab on the contents Chromium made, so the opener keeps its handle to the popup
       return popupTab(core, this.w, id, url)
     })
-    // contents that went away on their own (a popup closed by script, a page closed after its beforeunload ran):
-    // the dead view leaves at once, and a tab whose page closed itself is closed too
+    // contents that went away on their own (a popup closed by script, a page closed after its beforeunload ran, the
+    // views of a window being closed): the dead view leaves at once, and a popup closed by script takes its tab along
     wc.once('destroyed', () => {
       if (this.w.closed || appQuitting() || this.views.get(id) !== view) return
       if (this.attached.includes(id) && !this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(view)
@@ -205,9 +205,12 @@ export class TabViews {
       } catch {
         /* the extensions host already let go of it */
       }
-      setImmediate(() => {
-        if (core.store.state.items.some((i) => i.id === id)) void core.commands.run('tab.close', { id, force: true }, this.w).catch(() => undefined)
-      })
+      if (popupContents.has(wc)) {
+        setImmediate(() => {
+          if (this.w.closed || this.w.win.isDestroyed() || appQuitting()) return
+          if (core.store.state.items.some((i) => i.id === id)) void core.commands.run('tab.close', { id, force: true }, this.w).catch(() => undefined)
+        })
+      }
       core.scheduleBroadcast()
     })
     this.w.media.wire(id, wc)

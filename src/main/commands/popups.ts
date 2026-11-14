@@ -10,6 +10,9 @@ import { preloadPath } from '../views/ShellView'
 import { securePrefs } from '../security/Hardening'
 import { extensionsService } from '../extensions/Extensions'
 
+/** contents swyr opened as popups: the only pages that may close themselves (window.close) and their tab with them */
+export const popupContents = new WeakSet<WebContents>()
+
 /** the window.open answer that opens `url` as a new foreground tab of w, next to the opener's tab */
 export function popupTab(core: Core, w: SwyrWindow, openerItemId: string, url: string): Electron.WindowOpenHandlerResponse {
   return {
@@ -20,6 +23,7 @@ export function popupTab(core: Core, w: SwyrWindow, openerItemId: string, url: s
     createWindow: (options): WebContents => {
       // Electron passes the contents it made for the popup in the options (missing from its typings)
       const wc = (options as { webContents?: WebContents }).webContents as WebContents
+      popupContents.add(wc)
       const view = new WebContentsView({ webContents: wc })
       view.setBackgroundColor('#ffffff')
       if (w.closed) return wc
