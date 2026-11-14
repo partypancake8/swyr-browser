@@ -11,6 +11,7 @@ import { isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
 import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
+import { fetchTitle } from './lazyTitle'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -27,6 +28,8 @@ export class TabViews {
   private selected: string | null = null
   /** recent automatic reloads per tab after a renderer crash */
   private readonly revived = new Map<string, number[]>()
+  /** tabs whose first page load has finished (or failed); the warm cache unloads these first */
+  private readonly settled = new Set<string>()
 
   constructor(private readonly w: SwyrWindow) {}
 
@@ -87,6 +90,8 @@ export class TabViews {
       zoom: wc.getZoomLevel()
     })
     this.wire(item.id, view)
+    // a view that already finished loading elsewhere sends no further load events
+    if (!wc.isLoading()) this.settled.add(item.id)
     this.touch(item.id)
     return view
   }
@@ -103,13 +108,29 @@ export class TabViews {
 
   private touch(id: string): void {
     this.mru = [id, ...this.mru.filter((x) => x !== id)]
+    this.trim(id)
+  }
+
+  /**
+   * unload the least recent tabs past the warm limit. A tab still on its first load is unloaded only when the hard
+   * cap (WARM_CACHE) leaves no other choice, so tabs opened in a quick burst get to finish loading and keep their
+   * titles; one that is unloaded anyway gets its title read from the page (see destroy).
+   */
+  private trim(current?: string): void {
     const keep = this.protectedIds()
-    keep.add(id)
+    if (current) keep.add(current)
     while (this.mru.length > WARM_LIMIT) {
-      const victim = [...this.mru].reverse().find((x) => !this.attached.includes(x) && !keep.has(x))
+      const candidates = [...this.mru].reverse().filter((x) => !this.attached.includes(x) && !keep.has(x))
+      const victim = candidates.find((x) => this.settled.has(x)) ?? (this.mru.length > WARM_CACHE ? candidates[0] : undefined)
       if (!victim) break
-      this.destroy(victim)
+      this.destroy(victim, true)
     }
+  }
+
+  private settle(id: string): void {
+    if (this.settled.has(id) || !this.views.has(id)) return
+    this.settled.add(id)
+    this.trim(this.w.activeItemId ?? undefined)
   }
 
   private wire(id: string, view: WebContentsView): void {
@@ -139,6 +160,7 @@ export class TabViews {
     wc.on('did-stop-loading', () => {
       syncNav()
       core.emitIdle()
+      setTimeout(() => this.settle(id), 0)
     })
     wc.on('did-navigate', (_e, url) => setUrl(url))
     wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
@@ -150,6 +172,7 @@ export class TabViews {
         it.title = title
         core.store.changed()
       }
+      if (title) setTimeout(() => this.settle(id), 0)
     })
     wc.on('page-favicon-updated', (_e, favicons) => {
       const it = item()
@@ -250,16 +273,30 @@ export class TabViews {
     if (hidden.length || shown.length) this.w.media.onVisibility(hidden, shown)
   }
 
-  destroy(id: string): void {
+  /** unload a tab's view; evicted: the warm cache unloads it (the tab stays open) */
+  destroy(id: string, evicted = false): void {
     const v = this.views.get(id)
     if (!v) return
     if (this.attached.includes(id)) {
       if (!this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(v)
       this.attached = this.attached.filter((x) => x !== id)
     }
+    // unloaded before its first page finished: read the title from the page so the row does not fall back to the URL
+    const item = this.w.core.store.state.items.find((i) => i.id === id)
+    if (evicted && !this.settled.has(id) && item && !item.title && item.url && !v.webContents.isDestroyed()) {
+      const url = item.url
+      void fetchTitle(v.webContents.session, url).then((title) => {
+        const it = this.w.core.store.state.items.find((i) => i.id === id)
+        if (title && it && !it.title && it.url === url && !this.views.has(id)) {
+          it.title = title
+          this.w.core.store.changed()
+        }
+      })
+    }
     this.views.delete(id)
     this.runtime.delete(id)
     this.revived.delete(id)
+    this.settled.delete(id)
     this.mru = this.mru.filter((x) => x !== id)
     this.w.media.forget(id)
     extensionsService()?.tabRemoved(v.webContents) // round 2c
@@ -275,6 +312,7 @@ export class TabViews {
     }
     this.views.clear()
     this.runtime.clear()
+    this.settled.clear()
     this.mru = []
     this.attached = []
   }
