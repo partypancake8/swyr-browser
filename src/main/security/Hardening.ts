@@ -3,6 +3,7 @@
 // the extensions library creates, gets the navigation and window.open policy from urlPolicy.ts.
 import { app, session, type Session, type WebContents, type WebPreferences } from 'electron'
 import { isInternal, schemeOf, webContentMayNavigate, webContentMayOpen } from './urlPolicy'
+import { watchGestures } from './UserGesture'
 
 /** the web preferences every webContents in swyr runs with */
 export const SECURE_PREFS = {
@@ -36,6 +37,8 @@ function hardenSession(ses: Session): void {
 }
 
 function hardenContents(wc: WebContents): void {
+  // clicks and key presses, for the popup blocker and links to other apps
+  watchGestures(wc)
   // no <webview>: swyr never uses one, so a page that manages to add one gets nothing
   wc.on('will-attach-webview', (e) => e.preventDefault())
   // renderer-started navigations (links, location changes, forms) never reach swyr:// pages or local files from

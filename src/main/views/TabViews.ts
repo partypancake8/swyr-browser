@@ -11,6 +11,8 @@ import { isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
 import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
+import { hasGesture } from '../security/UserGesture'
+import { popupTab } from '../commands/popups'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -171,14 +173,23 @@ export class TabViews {
     wc.setWindowOpenHandler(({ url, disposition }) => {
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
+      // the popup blocker: a page opens a tab only right after a click or key press in it, one per gesture
+      if (!hasGesture(wc, true)) {
+        this.w.toast('Pop-up blocked')
+        return { action: 'deny' }
+      }
       if (disposition !== 'background-tab' && /^https?:/i.test(url) && previewSource(item())) {
         void core.commands.run('preview.open', { url, fromItemId: id }, this.w)
         return { action: 'deny' }
       }
-      void core.commands.run('tab.new', { url, background: disposition === 'background-tab' }, this.w)
-      return { action: 'deny' }
+      if (disposition === 'background-tab') {
+        void core.commands.run('tab.new', { url, background: true }, this.w)
+        return { action: 'deny' }
+      }
+      // a foreground tab on the contents Chromium made, so the opener keeps its handle to the popup
+      return popupTab(core, this.w, id, url)
     })
-    // contents that went away on their own (a page closed after its beforeunload ran):
+    // contents that went away on their own (a popup closed by script, a page closed after its beforeunload ran):
     // the dead view leaves at once, and a tab whose page closed itself is closed too
     wc.once('destroyed', () => {
       if (this.w.closed || appQuitting() || this.views.get(id) !== view) return
