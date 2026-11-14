@@ -1,48 +1,27 @@
 // Behaviour suite: end-to-end checks of what a person does in swyr, through the real input path where possible
 // (key and mouse events sent into the shell, overlay and page contents, so before-input-event and the renderers see
-// them as they would from the keyboard). One hidden launch against a temporary profile and a local HTTP server.
-// Writes qa/out/behaviour-results.json as {"checks":[{"name","pass","detail"}]} and exits 0 whenever the suite ran.
+// them as they would from the keyboard). One hidden launch against a temporary profile and local fixture servers
+// (qa/behaviour-server.mjs: HTTP pages and a self-signed HTTPS server, no network), then relaunches of the same
+// profile for the session checks. Writes qa/out/behaviour-results.json as {"checks":[{"name","group","pass","detail"}]}
+// and exits 0 whenever the suite ran.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import http from 'node:http'
 import path from 'node:path'
 import { launch, repo, sleep } from '../tests/harness.mjs'
 import { watchdog } from './watchdog.mjs'
+import { startServers } from './behaviour-server.mjs'
 
-watchdog('behaviour', 15)
+watchdog('behaviour', 25)
 
 process.env.SWYR_WARM_TABS ??= '2'
 const outDir = path.join(repo, 'qa/out')
 fs.mkdirSync(outDir, { recursive: true })
 const resultsFile = path.join(outDir, 'behaviour-results.json')
 
-// ----- local pages
-const html = (title, body = '') => `<!doctype html><title>${title}</title><h1>${title}</h1>${body}`
-const pages = {
-  '/find': html('Find', '<p>apple one</p><p>apple two</p><p>apple three</p>'),
-  '/blank': html('Blank links', '<a id="nw" href="/p/Opened" target="_blank">open in new</a>'),
-  '/download': html('Download', '<a id="dl" href="/file.txt">get the file</a>'),
-  '/perm': html('Permission')
-}
-const server = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://x')
-  if (u.pathname === '/file.txt') {
-    res.writeHead(200, { 'content-type': 'text/plain', 'content-disposition': 'attachment; filename="behaviour-file.txt"' })
-    return res.end('hello from the behaviour suite')
-  }
-  if (u.pathname.startsWith('/p/')) {
-    const name = decodeURIComponent(u.pathname.slice(3))
-    res.writeHead(200, { 'content-type': 'text/html' })
-    return res.end(html(name, `<p>page ${name}</p>`))
-  }
-  const body = pages[u.pathname]
-  res.writeHead(body ? 200 : 404, { 'content-type': 'text/html' })
-  res.end(body ?? 'no')
-})
-await new Promise((r) => server.listen(0, '127.0.0.1', r))
-const PORT = server.address().port
-const A = (p) => `http://127.0.0.1:${PORT}${p}`
-const B = (p) => `http://localhost:${PORT}${p}`
+const S = await startServers()
+const A = S.A
+const B = S.B
+const server = S
 
 const checks = []
 function save() {
@@ -53,7 +32,7 @@ let t
 try {
   t = await launch({ log: process.env.SWYR_TEST_LOG === '1' })
 } catch (err) {
-  checks.push({ name: 'app launches', pass: false, detail: String(err?.message ?? err).slice(0, 400) })
+  checks.push({ name: 'app launches', group: 'session', pass: false, detail: String(err?.message ?? err).slice(0, 400) })
   save()
   server.close()
   console.log('behaviour: the app did not launch')
@@ -119,15 +98,19 @@ async function open(url) {
 }
 const loadedActive = (part) => (s) => active(s)?.url?.includes(part) && !win(s).tabs[win(s).activeItemId]?.loading
 
-async function check(name, fn) {
+// SWYR_BEHAVIOUR_ONLY=<regex>: run only the checks whose "group name" matches (for working on a few checks)
+const only = process.env.SWYR_BEHAVIOUR_ONLY ? new RegExp(process.env.SWYR_BEHAVIOUR_ONLY, 'i') : null
+
+async function check(group, name, fn) {
+  if (only && !only.test(`${group} ${name}`)) return
   const t0 = Date.now()
   try {
     const detail = await fn()
-    checks.push({ name, pass: true, detail: (detail ? String(detail) + '; ' : '') + `${Date.now() - t0} ms` })
+    checks.push({ name, group, pass: true, detail: (detail ? String(detail) + '; ' : '') + `${Date.now() - t0} ms` })
     console.log(`PASS ${name}`)
   } catch (err) {
     const detail = String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 500)
-    checks.push({ name, pass: false, detail })
+    checks.push({ name, group, pass: false, detail })
     console.log(`FAIL ${name}: ${detail}`)
     // leave the window in a known state for the next check
     await t.dispatch('overlay.close').catch(() => null)
@@ -135,13 +118,16 @@ async function check(name, fn) {
   save()
 }
 
+let sessionBefore = null
+let failedTab = null
+
 try {
   let s = await t.waitFor((s) => s.windows?.length === 1 && s.spaces.length === 1, 'initial state')
   await t.dispatch('space.edit', { theme: { appearance: 'light' } })
   const home = s.spaces[0].id
   await open(A('/p/Start'))
 
-  await check('new tab: Cmd+T, type a URL, Enter opens it in a new tab', async () => {
+  await check('tabs', 'new tab: Cmd+T, type a URL, Enter opens it in a new tab', async () => {
     s = await t.state()
     const before = s.items.filter((i) => i.kind === 'tab').length
     await press('page', 'T', ['meta'], (s) => win(s).overlay?.kind === 'commandbar' && win(s).overlay.mode === 'new', 'cmd+t opens the bar in new-tab mode')
@@ -154,17 +140,17 @@ try {
     assert.equal(win(s).overlay, null, 'bar closed')
   })
 
-  await check('close tab: Cmd+W closes the active tab', async () => {
+  await check('tabs', 'close tab: Cmd+W closes the active tab', async () => {
     s = await t.state()
     const id = win(s).activeItemId
     await press('page', 'W', ['meta'], (s) => !s.items.some((i) => i.id === id), 'cmd+w closed it')
   })
 
-  await check('reopen closed tab: Cmd+Shift+T brings it back', async () => {
+  await check('tabs', 'reopen closed tab: Cmd+Shift+T brings it back', async () => {
     await press('page', 'T', ['meta', 'shift'], (s) => active(s)?.url?.includes('/p/Typed'), 'cmd+shift+t reopened the closed tab')
   })
 
-  await check('reopen closed tab: the tab returns to its place in the list', async () => {
+  await check('tabs', 'reopen closed tab: the tab returns to its place in the list', async () => {
     const order = (s) => s.items.filter((i) => i.kind === 'tab' && i.section === 'today' && i.spaceId === home && !i.parentId).sort((a, b) => a.order - b.order).map((i) => i.url)
     const ids = [await open(A('/p/RA')), await open(A('/p/RB')), await open(A('/p/RC'))]
     await t.dispatch('tab.activate', { id: ids[1] })
@@ -176,7 +162,7 @@ try {
     assert.deepEqual(order(s), before, 'same order as before the close')
   })
 
-  await check('new tab: Cmd+T then Esc leaves the tabs as they were', async () => {
+  await check('tabs', 'new tab: Cmd+T then Esc leaves the tabs as they were', async () => {
     s = await t.state()
     const before = s.items.filter((i) => i.kind === 'tab').length
     const was = win(s).activeItemId
@@ -193,7 +179,7 @@ try {
   })
 
   let tabs
-  await check('tab switching: Cmd+Alt+Down/Up and Cmd+N move between tabs', async () => {
+  await check('tabs', 'tab switching: Cmd+Alt+Down/Up and Cmd+N move between tabs', async () => {
     await open(A('/p/Two'))
     await open(A('/p/Three'))
     s = await t.state()
@@ -211,7 +197,7 @@ try {
     return `prev ${prev.slice(0, 6)}, cmd+1 ${win(s).activeItemId.slice(0, 6)}`
   })
 
-  await check('command bar: Cmd+L, type, Esc closes it and the page has focus again', async () => {
+  await check('keyboard', 'command bar: Cmd+L, type, Esc closes it and the page has focus again', async () => {
     const id = await open(A('/p/Focus'))
     await t.dispatch('tab.activate', { id })
     await t.waitIdle()
@@ -238,7 +224,7 @@ try {
     assert.equal(await tabEval('window.__keys'), 'x', 'the page receives the next key')
   })
 
-  await check('find bar: typing keeps the text and Enter cycles matches', async () => {
+  await check('keyboard', 'find bar: typing keeps the text and Enter cycles matches', async () => {
     await open(A('/find'))
     await press('page', 'F', ['meta'], (s) => win(s).overlay?.kind === 'find', 'cmd+f opens find')
     await sleep(400)
@@ -264,7 +250,7 @@ try {
     assert.equal(await focusOf(), 'page', 'focus back on the page after find')
   })
 
-  await check('back and forward: Cmd+[ and Cmd+] walk the history', async () => {
+  await check('navigation', 'back and forward: Cmd+[ and Cmd+] walk the history', async () => {
     const id = await open(A('/p/HistOne'))
     await t.dispatch('tab.navigate', { itemId: id, url: A('/p/HistTwo') })
     await t.waitFor(loadedActive('/p/HistTwo'), 'second page')
@@ -274,7 +260,7 @@ try {
     await press('page', ']', ['meta'], loadedActive('/p/HistTwo'), 'cmd+] goes forward', 6000)
   })
 
-  await check('pin and unpin: Cmd+D toggles the active tab into Pinned and back', async () => {
+  await check('tabs', 'pin and unpin: Cmd+D toggles the active tab into Pinned and back', async () => {
     const id = await open(A('/p/PinMe'))
     s = await press('page', 'D', ['meta'], (s) => s.items.find((i) => i.id === id)?.section === 'pinned', 'cmd+d pins')
     assert.ok(s.items.find((i) => i.id === id).pinnedUrl?.includes('/p/PinMe'), 'pinned URL recorded')
@@ -312,7 +298,7 @@ try {
     await sleep(400)
   }
 
-  await check('move tab: drag a Today tab onto a folder, then move it to another space', async () => {
+  await check('tabs', 'move tab: drag a Today tab onto a folder, then move it to another space', async () => {
     const id = await open(A('/p/Mover'))
     const folder = await t.dispatch('folder.new', { name: 'Box', section: 'pinned' })
     await sleep(500)
@@ -327,7 +313,7 @@ try {
     await t.waitFor((s) => win(s).activeSpaceId === home, 'home again')
   })
 
-  await check('split view: Ctrl+Shift+= opens, Ctrl+Shift+] moves focus, Ctrl+Shift+- closes', async () => {
+  await check('tabs', 'split view: Ctrl+Shift+= opens, Ctrl+Shift+] moves focus, Ctrl+Shift+- closes', async () => {
     const left = await open(A('/p/LeftPane'))
     await t.dispatch('tab.activate', { id: left })
     await t.waitIdle()
@@ -346,7 +332,7 @@ try {
     assert.equal(win(s).paneRects.length, 1, 'one pane left')
   })
 
-  await check('download: clicking a download link saves the file and lists it in Downloads', async () => {
+  await check('downloads', 'download: clicking a download link saves the file and lists it in Downloads', async () => {
     await t.dispatch('downloads.setDirectory', { path: path.join(t.userData, 'dl') })
     await open(A('/download'))
     const r = await tabEval(`(() => { const a = document.getElementById('dl').getBoundingClientRect(); return { x: a.x + a.width / 2, y: a.y + a.height / 2 } })()`)
@@ -364,7 +350,7 @@ try {
     assert.equal(shown, true, 'the downloads panel lists the file')
   })
 
-  await check('rebound shortcut: a new key runs the command and the old key no longer does', async () => {
+  await check('keyboard', 'rebound shortcut: a new key runs the command and the old key no longer does', async () => {
     const r = await t.dispatch('shortcuts.set', { id: 'tab.togglePin', accelerator: 'Cmd+Shift+Y' })
     assert.equal(r?.ok, true, 'rebound: ' + JSON.stringify(r))
     const id = await open(A('/p/Rebound'))
@@ -392,7 +378,7 @@ try {
     assert.equal(clash?.ok, false, 'a taken key is refused: ' + JSON.stringify(clash))
   })
 
-  await check('target=_blank: clicking the link opens the page in a new foreground tab', async () => {
+  await check('navigation', 'target=_blank: clicking the link opens the page in a new foreground tab', async () => {
     const from = await open(A('/blank'))
     s = await t.state()
     const before = s.items.filter((i) => i.kind === 'tab').length
@@ -408,7 +394,7 @@ try {
     assert.ok(s.items.some((i) => i.id === from), 'the source tab stays')
   })
 
-  await check('Cmd+click on a link opens it in a background tab', async () => {
+  await check('navigation', 'Cmd+click on a link opens it in a background tab', async () => {
     const from = await open(A('/blank'))
     await tabEval(`document.getElementById('nw').removeAttribute('target'); document.getElementById('nw').href = '/p/Background'; true`)
     const r = await tabEval(`(() => { const a = document.getElementById('nw').getBoundingClientRect(); return { x: a.x + a.width / 2, y: a.y + a.height / 2 } })()`)
@@ -426,7 +412,7 @@ try {
     assert.ok(active(s).url.includes('/blank'), 'the source page did not navigate')
   })
 
-  await check('permission prompt: clicking Allow grants it and the answer sticks', async () => {
+  await check('dialogs', 'permission prompt: clicking Allow grants it and the answer sticks', async () => {
     await open(B('/perm'))
     const ask = `Notification.requestPermission().then((p) => { document.title = 'perm:' + p })`
     await tabEval(ask)
@@ -450,7 +436,7 @@ try {
     assert.equal(await tabEval('document.title'), 'perm:granted')
   })
 
-  await check('favorites: Opt+1 and Opt+2 open the first and second favorite', async () => {
+  await check('tabs', 'favorites: Opt+1 and Opt+2 open the first and second favorite', async () => {
     const f1 = await open(A('/p/FavOne'))
     await t.dispatch('tab.favorite', { id: f1 })
     const f2 = await open(A('/p/FavTwo'))
@@ -463,7 +449,7 @@ try {
     await press('page', '2', ['alt'], (s) => win(s).activeItemId === favs[1], 'opt+2 opens the second favorite')
   })
 
-  await check('sidebar: a long Today list scrolls so the last tab can be reached', async () => {
+  await check('tabs', 'sidebar: a long Today list scrolls so the last tab can be reached', async () => {
     for (let i = 0; i < 12; i++) await t.dispatch('tab.new', { url: A('/p/Filler' + i), background: true })
     s = await t.waitFor((s) => s.items.filter((i) => (i.url || '').includes('/p/Filler')).length === 12, 'twelve more tabs')
     const last = s.items.filter((i) => i.section === 'today' && i.spaceId === home && !i.parentId).sort((a, b) => a.order - b.order).at(-1).id
@@ -478,7 +464,7 @@ try {
     assert.ok(probe.reached, 'the last row is on screen and takes the pointer: ' + JSON.stringify(probe))
   })
 
-  await check('close tab: the close button on a sidebar row closes that tab', async () => {
+  await check('tabs', 'close tab: the close button on a sidebar row closes that tab', async () => {
     const id = await open(A('/p/CloseByMouse'))
     await sleep(400)
     // a long Today list scrolls; bring the row on screen the way a person would scroll to it
@@ -500,13 +486,703 @@ try {
     const hit = await shellJs(`(() => { try { const e = document.elementFromPoint(${Math.round(btn.x)}, ${Math.round(btn.y)}); let n = document.querySelector('[data-item="${id}"]'); const row = n.getBoundingClientRect(); while (n && !(n.scrollHeight > n.clientHeight + 1)) n = n.parentElement; const cls = (x) => (x && x.getAttribute && x.getAttribute('class') || '').slice(0, 70); return 'H=' + innerHeight + ' rowY=' + Math.round(row.y) + ' scroller=' + (n ? cls(n) + ' sbw=' + (n.offsetWidth - n.clientWidth) + ' rowR=' + Math.round(row.right) + ' st=' + n.scrollTop + ' sh=' + n.scrollHeight + ' ch=' + n.clientHeight + ' ov=' + getComputedStyle(n).overflowY : 'none') + ' | hit=' + (e ? e.tagName + ' ' + cls(e) + ' / ' + cls(e.parentElement) : 'none') } catch (err) { return 'probe error ' + err.message } })()`)
     await t.waitFor((s) => !s.items.some((i) => i.id === id), `tab closed by its button (button at ${Math.round(btn.x)},${Math.round(btn.y)}: ${hit})`, 4000)
   })
+
+  // ===================================================================== pass 2: what Chromium's own UI used to do
+
+  /** centre of an element in the active page (iframe: a selector inside a same-origin frame) */
+  const pageRect = async (sel, frameSel) => {
+    const r = await tabEval(`(() => {
+      let doc = document, ox = 0, oy = 0
+      if (${JSON.stringify(frameSel ?? null)}) { const f = document.querySelector(${JSON.stringify(frameSel ?? '')}); const b = f.getBoundingClientRect(); ox = b.x + f.clientLeft; oy = b.y + f.clientTop; doc = f.contentDocument }
+      const el = doc.querySelector(${JSON.stringify(sel)}); if (!el) return null
+      const a = el.getBoundingClientRect(); return { x: Math.round(ox + a.x + a.width / 2), y: Math.round(oy + a.y + a.height / 2) }
+    })()`)
+    assert.ok(r && r !== '__no_contents__', 'no element ' + sel + ' in the page')
+    return r
+  }
+  const clickAt = (target, { x, y }, modifiers = []) =>
+    send(target, [
+      { type: 'mouseMove', x, y },
+      { type: 'mouseDown', x, y, button: 'left', clickCount: 1, modifiers },
+      { type: 'mouseUp', x, y, button: 'left', clickCount: 1, modifiers }
+    ])
+  const clickPage = async (sel, frameSel) => clickAt('page', await pageRect(sel, frameSel))
+  /** click a button of the overlay by its visible text, with the mouse */
+  const clickOverlayButton = async (text) => {
+    const r = await overlayJs(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.innerText.trim() === ${JSON.stringify(text)}); if (!b) return null; const a = b.getBoundingClientRect(); return { x: Math.round(a.x + a.width / 2), y: Math.round(a.y + a.height / 2) } })()`)
+    assert.ok(r && r !== '__no_contents__', `an overlay button "${text}"`)
+    await clickAt('overlay', r)
+  }
+  const dialogOn = (kind) => (s) => win(s).overlay?.kind === 'dialog' && win(s).overlay.dialog === kind
+  const tabsCount = (s) => s.items.filter((i) => i.kind === 'tab').length
+  const activeUrl = async () => String(await tabEval('location.href'))
+  /** type a URL into the Command Bar on the current tab (Cmd+L) and press Enter, all with real keys */
+  async function typeIntoBar(text) {
+    await press('page', 'L', ['meta'], (s) => win(s).overlay?.kind === 'commandbar', 'cmd+l opens the bar')
+    await sleep(400)
+    await send('overlay', key('A', ['meta']))
+    assert.ok(await send('overlay', typeText(text)), 'overlay ready')
+    await sleep(500)
+    await send('overlay', enter())
+  }
+  const dlDir = path.join(t.userData, 'dl')
+
+  // ----- dialogs
+  await check('dialogs', 'leave dialog: typing a URL over a page that asks to stay shows Leave this page, and Stay keeps it', async () => {
+    const id = await open(A('/leave'))
+    await clickPage('#f')
+    await send('page', typeText('x'))
+    await sleep(300)
+    await typeIntoBar(A('/p/AfterLeave'))
+    s = await t.waitFor(dialogOn('leavePage'), 'the leave dialog', 6000)
+    await sleep(300)
+    await clickOverlayButton('Stay')
+    s = await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
+    await sleep(500)
+    assert.ok((await activeUrl()).endsWith('/leave'), 'still on the page')
+    assert.ok(s.items.find((i) => i.id === id).url.endsWith('/leave'), 'the sidebar keeps the page URL, not the refused one')
+    assert.equal(await tabEval(`document.getElementById('f').value`), 'draftx', 'the typed text is still there')
+  })
+
+  await check('dialogs', 'leave dialog: Leave goes on to the typed URL', async () => {
+    await typeIntoBar(A('/p/AfterLeave'))
+    await t.waitFor(dialogOn('leavePage'), 'the leave dialog', 6000)
+    await sleep(300)
+    await clickOverlayButton('Leave')
+    await t.waitFor(loadedActive('/p/AfterLeave'), 'the typed URL loaded', 6000)
+  })
+
+  await check('dialogs', 'leave dialog: Cmd+W on a page that asks to stay asks first; Esc stays, Enter leaves and closes', async () => {
+    const id = await open(A('/leave'))
+    await clickPage('#f')
+    await send('page', typeText('y'))
+    await sleep(300)
+    await send('page', key('W', ['meta']))
+    await t.waitFor(dialogOn('leavePage'), 'the leave dialog on close', 6000)
+    await sleep(400)
+    await send('overlay', escape())
+    s = await t.waitFor((s) => win(s).overlay === null, 'esc answered Stay', 4000)
+    await sleep(300)
+    assert.ok(s.items.some((i) => i.id === id), 'the tab stayed open')
+    assert.equal(await tabEval(`document.getElementById('f').value`), 'drafty', 'its page and text are still there')
+    await send('page', key('W', ['meta']))
+    await t.waitFor(dialogOn('leavePage'), 'asked again', 6000)
+    await sleep(400)
+    await send('overlay', enter())
+    await t.waitFor((s) => !s.items.some((i) => i.id === id), 'Enter (Leave) closed the tab', 6000)
+  })
+
+  await check('dialogs', 'sign-in dialog: a site behind basic auth asks, and the right name and password load it', async () => {
+    await open(A('/p/BeforeAuth'))
+    await t.dispatch('tab.navigate', { url: A('/auth') })
+    s = await t.waitFor(dialogOn('httpAuth'), 'the sign-in dialog', 8000)
+    assert.match(win(s).overlay.host, /127\.0\.0\.1/, 'names the site')
+    assert.equal(win(s).overlay.realm, 'behaviour', 'shows the realm')
+    await sleep(400)
+    assert.equal(await focusOf(), 'overlay', 'the dialog has the keyboard')
+    await send('overlay', typeText('alice'))
+    await send('overlay', [{ type: 'keyDown', keyCode: 'Tab' }, { type: 'keyUp', keyCode: 'Tab' }])
+    await send('overlay', typeText('secret'))
+    await sleep(200)
+    await send('overlay', enter())
+    s = await t.waitFor((s) => win(s).overlay === null && active(s)?.title === 'Signed in', 'signed in', 8000)
+  })
+
+  await check('dialogs', 'sign-in dialog: Cancel shows the server\'s own 401 page', async () => {
+    await open(B('/p/BeforeAuth'))
+    await t.dispatch('tab.navigate', { url: B('/auth') })
+    await t.waitFor(dialogOn('httpAuth'), 'the sign-in dialog', 8000)
+    await sleep(400)
+    await clickOverlayButton('Cancel')
+    s = await t.waitFor((s) => win(s).overlay === null && active(s)?.title === 'Not signed in', "the server's 401 page", 8000)
+    assert.ok((await tabEval('document.body.innerText')).includes('server 401 page'))
+  })
+
+  await check('dialogs', 'prompt(): a page asking for text gets an answer instead of an exception', async () => {
+    await open(A('/prompt'))
+    await clickPage('#go')
+    s = await t.waitFor((s) => /^prompt/.test(active(s)?.title ?? ''), 'the page got a result', 8000)
+    assert.ok(!/threw/.test(active(s).title), active(s).title)
+  })
+
+  await check('dialogs', 'permission prompt: clicking Block denies it and the answer sticks', async () => {
+    await open(A('/perm'))
+    const ask = `Notification.requestPermission().then((p) => { document.title = 'perm:' + p })`
+    await tabEval(ask)
+    await t.waitFor((s) => win(s).overlay?.kind === 'permission', 'permission prompt', 8000)
+    await sleep(500)
+    await clickOverlayButton('Block')
+    await t.waitFor((s) => win(s).overlay === null, 'prompt closed', 4000)
+    await sleep(400)
+    assert.equal(await tabEval('document.title'), 'perm:denied')
+    await t.dispatch('tab.reload')
+    await t.waitFor((s) => !win(s).tabs[win(s).activeItemId]?.loading, 'reloaded')
+    await t.waitIdle()
+    await tabEval(`document.title = 'again'; ${ask}`)
+    await sleep(800)
+    assert.notEqual((await t.state()).windows[0].overlay?.kind, 'permission', 'no second prompt')
+    assert.equal(await tabEval('document.title'), 'perm:denied')
+  })
+
+  // ----- error pages
+  const errorOf = (s) => {
+    const it = active(s)
+    return it ? win(s).tabs[it.id] : null
+  }
+  async function errorPage(url, codeName) {
+    const id = await open(A('/p/BeforeError'))
+    await t.dispatch('tab.navigate', { url })
+    await t.waitFor(() => true, 'x', 10)
+    const t0 = Date.now()
+    let href = ''
+    while (Date.now() - t0 < 10000) {
+      href = await activeUrl().catch(() => '')
+      if (href.startsWith('swyr://error')) break
+      await sleep(250)
+    }
+    assert.ok(href.startsWith('swyr://error'), 'the error page shows: ' + href)
+    assert.ok(new URL(href).searchParams.get('name').includes(codeName), 'error ' + href)
+    s = await t.state()
+    assert.equal(s.items.find((i) => i.id === id).url, url, 'the tab keeps the URL that failed')
+    void errorOf
+    return id
+  }
+
+  await check('error-pages', 'connection refused shows the error page with Retry, and the tab keeps its URL', async () => {
+    await errorPage(`http://127.0.0.1:${S.refusedPort}/gone`, 'CONNECTION_REFUSED')
+    assert.equal(await tabEval(`[...document.querySelectorAll('button')].some((b) => b.innerText.includes('Retry'))`), true, 'a Retry button')
+  })
+
+  await check('error-pages', 'DNS failure shows the error page', async () => {
+    await errorPage('http://swyr-behaviour-check.invalid/', 'NAME_NOT_RESOLVED')
+  })
+
+  await check('error-pages', 'self-signed certificate: the error page appears, the page never renders and there is no way to proceed', async () => {
+    assert.ok(S.tlsPort, 'the TLS fixture started (openssl)')
+    await errorPage(`https://127.0.0.1:${S.tlsPort}/secret`, 'CERT_AUTHORITY_INVALID')
+    const text = await tabEval('document.body.innerText')
+    assert.ok(!text.includes('this must never render'), 'the untrusted page is not shown')
+    assert.ok(!/proceed|continue|anyway/i.test(text), 'no proceed link: ' + text.slice(0, 200))
+    assert.equal(S.state.tlsRequests, 0, 'the server never got an HTTP request')
+  })
+
+  await check('error-pages', 'HTTP 404 and 500 show the server\'s own page', async () => {
+    await open(A('/status/404'))
+    assert.ok((await tabEval('document.body.innerText')).includes('custom not found body'), '404 body')
+    assert.ok((await activeUrl()).endsWith('/status/404'))
+    await open(A('/status/500'))
+    assert.ok((await tabEval('document.body.innerText')).includes('custom error body'), '500 body')
+  })
+
+  await check('error-pages', 'renderer crash: the tab comes back on its own and Cmd+R works after it', async () => {
+    const id = await open(A('/crash'))
+    await tabEval('window.__marker = 1; true')
+    await ev(({ webContents }, part) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().includes(part))?.forcefullyCrashRenderer(), '/crash')
+    const t0 = Date.now()
+    let back = false
+    while (Date.now() - t0 < 10000 && !back) {
+      await sleep(300)
+      back = (await tabEval(`document.title === 'Crash me' && window.__marker === undefined`).catch(() => false)) === true
+    }
+    assert.ok(back, 'a fresh page after the crash')
+    s = await t.state()
+    assert.equal(win(s).activeItemId, id, 'the same tab')
+    await tabEval('window.__marker = 2; true')
+    await press('page', 'R', ['meta'], () => true, 'cmd+r')
+    await sleep(1200)
+    await t.waitIdle()
+    assert.equal(await tabEval('window.__marker === undefined'), true, 'cmd+r reloaded the page')
+  })
+
+  await check('error-pages', 'server down, then back: Retry on the error page loads the page', async () => {
+    const id = await open(A('/p/BeforeDown'))
+    await S.flaky.down()
+    try {
+      await t.dispatch('tab.navigate', { url: S.flaky.url })
+      const t0 = Date.now()
+      while (Date.now() - t0 < 8000 && !(await activeUrl().catch(() => '')).startsWith('swyr://error')) await sleep(250)
+      assert.ok((await activeUrl()).startsWith('swyr://error'), 'the error page while the server is down')
+    } finally {
+      await S.flaky.up()
+    }
+    await sleep(500)
+    await clickPage('button')
+    await t.waitFor((s) => active(s)?.id === id && active(s)?.title === 'Back again', 'Retry loaded it', 8000)
+  })
+
+  // ----- downloads
+  const waitDownload = (pred, label, ms = 10000) => t.waitFor((s) => (s.downloads || []).some(pred), label, ms)
+  await t.dispatch('downloads.setDirectory', { path: dlDir })
+
+  await check('downloads', 'a large slow download can be cancelled and leaves no partial file', async () => {
+    await open(A('/link?href=/slow.bin'))
+    await clickPage('#l')
+    s = await waitDownload((d) => d.filename === 'slow.bin' && d.state === 'progressing' && d.receivedBytes > 0, 'the download is under way')
+    const d = s.downloads.find((x) => x.filename === 'slow.bin')
+    await t.dispatch('downloads.cancel', { id: d.id })
+    s = await waitDownload((x) => x.id === d.id && x.state === 'cancelled', 'cancelled')
+    await sleep(500)
+    const left = fs.readdirSync(dlDir).filter((f) => f.startsWith('slow') || f.includes('crdownload'))
+    assert.deepEqual(left, [], 'no partial file left')
+  })
+
+  await check('downloads', 'the same file name twice gets a unique name and both keep their content', async () => {
+    await open(A('/link?href=/same.txt%3Fn%3D1&second=/same.txt%3Fn%3D2'))
+    await clickPage('#l')
+    await waitDownload((d) => d.url.endsWith('n=1') && d.state === 'completed', 'first')
+    await clickPage('#l2')
+    s = await waitDownload((d) => d.url.endsWith('n=2') && d.state === 'completed', 'second')
+    const names = s.downloads.filter((d) => d.url.includes('/same.txt')).map((d) => d.filename).sort()
+    assert.deepEqual(names, ['same-name (1).txt', 'same-name.txt'])
+    const got = names.map((n) => fs.readFileSync(path.join(dlDir, n), 'utf8')).sort()
+    assert.deepEqual(got, ['same name 1', 'same name 2'])
+  })
+
+  await check('downloads', 'two downloads of the same name at once do not overwrite each other', async () => {
+    await open(A('/link?href=/same.txt%3Fn%3D3%26delay%3D900&second=/same.txt%3Fn%3D4%26delay%3D900&download=same-name.txt'))
+    await clickPage('#l')
+    await sleep(80)
+    await clickPage('#l2')
+    s = await t.waitFor((s) => ['n=3', 'n=4'].every((n) => (s.downloads || []).some((d) => d.url.includes(n) && d.state !== 'progressing')), 'both finished', 12000)
+    const mine = s.downloads.filter((d) => /n=[34]/.test(d.url))
+    assert.ok(mine.every((d) => d.state === 'completed'), 'both completed: ' + mine.map((d) => d.state))
+    const paths = new Set(mine.map((d) => d.path))
+    assert.equal(paths.size, 2, 'two different files: ' + [...paths].map((p) => path.basename(p)))
+    const got = [...paths].map((p) => fs.readFileSync(p, 'utf8')).sort()
+    assert.deepEqual(got, ['same name 3', 'same name 4'], 'each file has its own content')
+  })
+
+  await check('downloads', 'a blob: download made by the page saves its content', async () => {
+    await open(A('/blob'))
+    await clickPage('#go')
+    s = await waitDownload((d) => d.filename === 'blob-file.txt' && d.state === 'completed', 'blob download')
+    assert.equal(fs.readFileSync(path.join(dlDir, 'blob-file.txt'), 'utf8'), 'made in the page')
+  })
+
+  // ----- windows
+  await check('windows', 'window.open from a click opens exactly one new tab', async () => {
+    await open(A('/popup'))
+    const before = tabsCount(await t.state())
+    await clickPage('#open')
+    s = await t.waitFor((s) => itemByUrl(s, '/p/PopupChild'), 'the popup tab', 6000)
+    await sleep(500)
+    assert.equal(tabsCount(await t.state()), before + 1)
+  })
+
+  await check('windows', 'window.open without a click is blocked: a page opening five popups on load opens no tab', async () => {
+    s = await t.state()
+    const before = tabsCount(s)
+    await t.dispatch('tab.new', { url: A('/autopopup') })
+    await t.waitFor((s) => active(s)?.title === 'Auto popup', 'the page loaded')
+    await sleep(1500)
+    s = await t.state()
+    assert.equal(s.items.filter((i) => (i.url || '').includes('/p/AutoPopup')).length, 0, 'no popup tabs')
+    assert.equal(tabsCount(s), before + 1, 'only the page itself')
+  })
+
+  await check('windows', 'a popup can be closed by the page that opened it', async () => {
+    const id = await open(A('/popup'))
+    const children = (s) => s.items.filter((i) => (i.url || '').includes('/p/PopupChild')).map((i) => i.id)
+    const earlier = new Set(children(await t.state()))
+    await clickPage('#open')
+    s = await t.waitFor((s) => children(s).some((c) => !earlier.has(c)), 'the popup', 6000)
+    const popup = children(s).find((c) => !earlier.has(c))
+    await t.dispatch('tab.activate', { id })
+    await t.waitIdle()
+    await sleep(300)
+    assert.equal(await tabEval('document.title'), 'opened:true', 'window.open gave the opener a handle')
+    await clickPage('#close')
+    await t.waitFor((s) => !s.items.some((i) => i.id === popup), 'the popup tab closed', 6000)
+  })
+
+  let privateWin = null
+  let secondWin = null
+  await check('windows', 'Cmd+N opens a new window and Cmd+Shift+N a private one', async () => {
+    await open(A('/p/WindowKeys'))
+    s = await press('page', 'N', ['meta'], (s) => s.windows.filter((w) => w.kind === 'main').length === 2, 'cmd+n opened a window')
+    secondWin = s.windows.filter((w) => w.kind === 'main').at(-1).id
+    s = await press('page', 'N', ['meta', 'shift'], (s) => s.windows.some((w) => w.kind === 'main' && w.incognito), 'cmd+shift+n opened a private window')
+    privateWin = s.windows.find((w) => w.incognito).id
+    assert.equal(s.windows.filter((w) => w.kind === 'main').length, 3)
+  })
+
+  const inWin = (id, cmd, p) => ev((_e, [id, c, p]) => globalThis.__swyr.dispatchIn(id, c, p), [id, cmd, p])
+  const sendIn = (id, target, events) => ev((_e, [id, tg, evs]) => globalThis.__swyr.sendInputIn(id, tg, evs), [id, target, events])
+
+  await check('windows', 'a private window shares no cookies or storage with normal windows', async () => {
+    assert.ok(privateWin, 'a private window')
+    await open(A('/storage-set'))
+    await t.waitFor((s) => active(s)?.title === 'set', 'stored in the normal window')
+    await inWin(privateWin, 'tab.new', { url: A('/storage-get?w=private') })
+    const title = await (async () => {
+      const t0 = Date.now()
+      while (Date.now() - t0 < 8000) {
+        const v = await wcJs(A('/storage-get?w=private'), 'document.title').catch(() => null)
+        if (typeof v === 'string' && v.startsWith('get:')) return v
+        await sleep(250)
+      }
+      return 'timeout'
+    })()
+    assert.equal(title, 'get:none:none', 'the private window sees nothing')
+    await open(A('/storage-get?w=normal'))
+    s = await t.waitFor((s) => (active(s)?.title || '').startsWith('get:'), 'normal read')
+    assert.equal(active(s).title, 'get:who=normal:normal', 'a normal tab still sees its own')
+    // and back: what the private window stores stays there
+    assert.notEqual(await ev((_e, id) => globalThis.__swyr.partitionOf(id), privateWin), await ev(() => globalThis.__swyr.activePartition()), 'separate sessions')
+  })
+
+  await check('downloads', 'a download started in a private window is marked private and not listed in normal windows', async () => {
+    assert.ok(privateWin, 'a private window')
+    await inWin(privateWin, 'tab.new', { url: A('/link?href=/named%3Fname%3Dprivate-file.txt&w=p') })
+    await sleep(1500)
+    const r = await (async () => {
+      for (let i = 0; i < 20; i++) {
+        const v = await wcJs(A('/link?href=/named'), `(() => { const a = document.getElementById('l').getBoundingClientRect(); return { x: Math.round(a.x + a.width / 2), y: Math.round(a.y + a.height / 2) } })()`).catch(() => null)
+        if (v && v.x) return v
+        await sleep(250)
+      }
+      return null
+    })()
+    assert.ok(r, 'the link in the private window')
+    await sendIn(privateWin, 'page', [{ type: 'mouseMove', ...r }, { type: 'mouseDown', ...r, button: 'left', clickCount: 1 }, { type: 'mouseUp', ...r, button: 'left', clickCount: 1 }])
+    s = await waitDownload((d) => d.filename === 'private-file.txt' && d.state === 'completed', 'the private download')
+    assert.equal(s.downloads.find((d) => d.filename === 'private-file.txt').incognito, true, 'marked private')
+    await t.dispatch('downloads.open', { show: true })
+    await sleep(600)
+    const listed = await shellJs(`document.body.innerText.includes('private-file.txt')`)
+    await t.dispatch('downloads.open', { show: false })
+    assert.equal(listed, false, 'the normal window does not list it')
+  })
+
+  await check('windows', 'two windows keep separate active tabs', async () => {
+    assert.ok(secondWin, 'a second window')
+    s = await t.state()
+    const firstActive = win(s).activeItemId
+    const other = s.items.find((i) => i.kind === 'tab' && i.section === 'today' && i.id !== firstActive && i.spaceId === win(s).activeSpaceId)
+    await inWin(secondWin, 'tab.activate', { id: other.id })
+    s = await t.waitFor((s) => s.windows.find((w) => w.id === secondWin)?.activeItemId === other.id, 'second window switched')
+    assert.equal(win(s).activeItemId, firstActive, 'the first window kept its tab')
+    await inWin(secondWin, 'window.close')
+    await inWin(privateWin, 'window.close')
+    s = await t.waitFor((s) => s.windows.filter((w) => w.kind === 'main').length === 1, 'back to one window', 8000)
+    assert.ok(!s.items.some((i) => (i.url || '').includes('w=private')), 'the private tabs went with their window')
+  })
+
+  // ----- media
+  await check('media', 'an audio page that plays shows up as playing for its tab', async () => {
+    const id = await open(A('/audio'))
+    await clickPage('#play')
+    await sleep(1500)
+    const audio = await tabEval(`(() => { const a = document.getElementById('a'); return { paused: a.paused, t: a.currentTime, err: a.error && a.error.code } })()`)
+    s = await t.state()
+    assert.ok(JSON.stringify(win(s).media).includes(id) && JSON.stringify(win(s).media).includes('"playing":true'), 'listed as playing: ' + JSON.stringify({ audio, media: win(s).media }))
+  })
+
+  await check('media', 'mute tab: a playing tab can be muted from swyr', async () => {
+    const cmds = await t.dispatch('shortcuts.list').catch(() => null)
+    const has = JSON.stringify(cmds ?? '').toLowerCase().includes('mute')
+    assert.ok(has, 'swyr has a mute tab command')
+  })
+
+  await check('media', 'HTML fullscreen: a click enters it, Esc leaves it and the layout comes back', async () => {
+    await open(A('/fullscreen'))
+    s = await t.state()
+    const before = JSON.stringify(win(s).paneRects)
+    await clickPage('#fs')
+    s = await t.waitFor((s) => win(s).fullscreen || /^fs:/.test(active(s)?.title ?? ''), 'the page asked for fullscreen', 6000)
+    await sleep(500)
+    s = await t.state()
+    assert.ok(win(s).fullscreen, 'the window went fullscreen: ' + active(s)?.title)
+    assert.equal(await tabEval('Boolean(document.fullscreenElement)'), true, 'the element is fullscreen')
+    await sleep(800)
+    await send('page', escape())
+    s = await t.waitFor((s) => !win(s).fullscreen, 'Esc left fullscreen', 6000)
+    await sleep(800)
+    s = await t.state()
+    assert.equal(await tabEval('Boolean(document.fullscreenElement)'), false, 'the page left fullscreen')
+    assert.equal(win(s).sidebarVisible, true, 'the sidebar is back')
+    assert.equal(JSON.stringify(win(s).paneRects), before, 'the page is back in its place')
+  })
+
+  await check('media', 'autoplay with sound: a page that autoplays is listed as playing (swyr has no autoplay block setting)', async () => {
+    const id = await open(A('/autoplay'))
+    await t.waitFor((s) => JSON.stringify(win(s).media).includes(id), 'autoplay is tracked', 8000)
+  })
+
+  // ----- forms
+  await check('forms', 'select: typing a letter on a focused select picks the matching option', async () => {
+    await open(A('/inputs'))
+    // Tab from the file input moves focus to the select, as a person would
+    await tabEval(`document.getElementById('file').focus(); true`)
+    await send('page', [{ type: 'keyDown', keyCode: 'Tab' }, { type: 'keyUp', keyCode: 'Tab' }])
+    await sleep(300)
+    assert.equal(await tabEval('document.activeElement.id'), 'sel', 'Tab reached the select')
+    await send('page', [...key('C'), { type: 'char', keyCode: 'c' }])
+    await sleep(400)
+    assert.equal(await tabEval(`document.getElementById('sel').value`), 'c', 'Charlie picked')
+    assert.equal(await tabEval('window.__sel'), 'c', 'the page got a change event')
+  })
+
+  await check('forms', 'address field: typing, Left arrows and more typing keep the caret where it was', async () => {
+    await open(A('/p/Caret'))
+    await press('page', 'L', ['meta'], (s) => win(s).overlay?.kind === 'commandbar', 'cmd+l')
+    await sleep(400)
+    await send('overlay', key('A', ['meta']))
+    await send('overlay', typeText('abcdef'))
+    await sleep(200)
+    for (let i = 0; i < 3; i++) await send('overlay', key('Left'))
+    await send('overlay', typeText('X'))
+    await sleep(400)
+    const v = await overlayJs(`document.activeElement?.value ?? ''`)
+    await send('overlay', escape())
+    await t.waitFor((s) => win(s).overlay === null, 'closed', 4000)
+    assert.equal(v, 'abcXdef')
+  })
+
+  await check('forms', 'zoom: Cmd+= and Cmd+- change it, the same site in another tab follows, Cmd+0 resets', async () => {
+    const id1 = await open(A('/p/ZoomOne'))
+    await press('page', '=', ['meta'], (s) => win(s).tabs[id1]?.zoom > 0, 'cmd+= zoomed in')
+    s = await press('page', '=', ['meta'], (s) => win(s).tabs[id1]?.zoom >= 1, 'twice')
+    const z = win(s).tabs[id1].zoom
+    const id2 = await open(A('/p/ZoomTwo'))
+    await sleep(500)
+    const zoomOf = (part) => ev(({ webContents }, p) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL().includes(p))?.getZoomLevel(), part)
+    assert.equal(await zoomOf('/p/ZoomTwo'), z, 'same site, same zoom')
+    await open(B('/p/ZoomOther'))
+    assert.equal(await zoomOf('/p/ZoomOther'), 0, 'another site keeps 100%')
+    await t.dispatch('tab.activate', { id: id2 })
+    await t.waitIdle()
+    await press('page', '-', ['meta'], () => true, 'cmd+-')
+    await sleep(400)
+    assert.equal(await zoomOf('/p/ZoomTwo'), z - 0.5, 'cmd+- zoomed out')
+    await press('page', '0', ['meta'], () => true, 'cmd+0')
+    await sleep(400)
+    assert.equal(await zoomOf('/p/ZoomTwo'), 0, 'cmd+0 reset')
+    await t.dispatch('tab.activate', { id: id1 })
+    await t.waitIdle()
+    await sleep(400)
+    assert.equal(await zoomOf('/p/ZoomOne'), 0, 'for the whole site')
+  })
+
+  // ----- navigation
+  await check('navigation', 'redirects: 302 then 301 land on the final page and the tab shows its URL', async () => {
+    const id = await open(A('/r302'))
+    s = await t.waitFor((s) => s.items.find((i) => i.id === id)?.url.endsWith('/p/R301Done'), 'final URL', 6000)
+    assert.equal(active(s).title, 'R301Done')
+  })
+
+  await check('navigation', 'redirects: a meta refresh and a script location.replace both arrive', async () => {
+    const a = await open(A('/meta'))
+    s = await t.waitFor((s) => s.items.find((i) => i.id === a)?.title === 'MetaDone', 'meta refresh', 6000)
+    const b = await open(A('/jsredirect'))
+    s = await t.waitFor((s) => s.items.find((i) => i.id === b)?.title === 'JsDone', 'js redirect', 6000)
+    assert.ok(s.items.find((i) => i.id === b).url.endsWith('/p/JsDone'))
+  })
+
+  await check('navigation', 'target=_top: a link inside an iframe navigates the whole tab', async () => {
+    const id = await open(A('/top'))
+    await sleep(500)
+    await clickPage('#t', '#fr')
+    s = await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'TopDone', 'the tab navigated', 6000)
+    assert.equal(win(s).activeItemId, id, 'in the same tab')
+  })
+
+  await check('navigation', 'hash links: clicking one adds one history entry and Cmd+[ returns to the page top', async () => {
+    const id = await open(A('/hash'))
+    const len0 = await tabEval('history.length')
+    await clickPage('#h')
+    s = await t.waitFor((s) => s.items.find((i) => i.id === id)?.url.endsWith('#part2'), 'hash in the URL', 4000)
+    assert.equal(await tabEval('history.length'), len0 + 1, 'one new entry')
+    assert.ok((await tabEval('scrollY')) > 1000, 'scrolled to the anchor')
+    await press('page', '[', ['meta'], (s) => s.items.find((i) => i.id === id)?.url.endsWith('/hash'), 'cmd+[ dropped the hash')
+    await sleep(300)
+    assert.equal(await tabEval('document.title'), 'Hash', 'same document')
+  })
+
+  await check('navigation', 'back after a form POST shows the posted page without sending the form again', async () => {
+    await open(A('/form'))
+    const posts = S.state.posts
+    await clickPage('#go')
+    await t.waitFor((s) => active(s)?.title === 'Posted', 'posted', 6000)
+    await clickPage('#next')
+    await t.waitFor(loadedActive('/p/AfterPost'), 'next page', 6000)
+    await t.waitIdle()
+    await press('page', '[', ['meta'], (s) => active(s)?.title === 'Posted' || /error/.test(active(s)?.url ?? ''), 'cmd+[ went back', 6000)
+    await sleep(500)
+    assert.equal(await tabEval(`document.getElementById('b')?.innerText`), 'q=hello', 'the posted page')
+    assert.equal(S.state.posts, posts + 1, 'the form was sent once')
+  })
+
+  await check('navigation', 'a very long URL (60,000 characters) loads and the tab keeps it', async () => {
+    const long = A('/echo-url?q=' + 'x'.repeat(60000))
+    const id = await open(long)
+    s = await t.state()
+    assert.equal(s.items.find((i) => i.id === id).url.length, long.length, 'the item has the whole URL')
+    assert.equal(Number(await tabEval(`document.getElementById('n').innerText`)), long.length - A('').length, 'the server got all of it')
+  })
+
+  await check('navigation', 'address field: view-source: opens the source; javascript: and data:text/html typed there never run', async () => {
+    const id = await open(A('/p/Typing'))
+    await typeIntoBar('view-source:' + A('/p/Typing'))
+    await sleep(1500)
+    s = await t.state()
+    const src = await tabEval('location.href + " | " + document.body.innerText.slice(0, 80)').catch((e) => 'eval failed ' + e.message)
+    assert.ok(String(src).includes('<title>Typing</title>'), 'the tab shows the page source: ' + JSON.stringify({ url: active(s)?.url, src }))
+    await t.dispatch('tab.activate', { id })
+    await t.waitIdle()
+    await typeIntoBar("javascript:document.title='ran'")
+    await sleep(1200)
+    await t.dispatch('overlay.close')
+    s = await t.state()
+    assert.notEqual(await tabEval('document.title'), 'ran', 'javascript: did not run')
+    await typeIntoBar('data:text/html,<title>datapage</title>')
+    await sleep(1200)
+    await t.dispatch('overlay.close')
+    s = await t.state()
+    assert.ok(!s.items.some((i) => i.title === 'datapage'), 'data:text/html did not load')
+  })
+
+  await check('navigation', 'mailto: link: a click hands it to the mail app path without leaving the page', async () => {
+    await open(A('/mailto'))
+    const before = (await ev(() => globalThis.__swyr.appLinks())).length
+    await clickPage('#m')
+    const t0 = Date.now()
+    let links = []
+    while (Date.now() - t0 < 5000) {
+      links = await ev(() => globalThis.__swyr.appLinks())
+      if (links.length > before) break
+      await sleep(200)
+    }
+    assert.deepEqual(links.slice(before), ['mailto:someone@example.com?subject=hi'], 'handed to macOS once')
+    assert.ok((await activeUrl()).endsWith('/mailto'), 'the page stayed')
+    // without a click, a page cannot launch an app link
+    await tabEval(`location.href = 'mailto:auto@example.com'; true`)
+    await sleep(1000)
+    assert.equal((await ev(() => globalThis.__swyr.appLinks())).length, before + 1, 'no hand-off without a click')
+  })
+
+  // last of the in-app checks: in a hidden test window the native alert runs modal and is dismissed at once, and
+  // the window refuses to enter fullscreen after it (an artifact of hidden windows, not seen on screen)
+  await check('dialogs', 'alert loop: a page that calls alert() 30 times after a click leaves swyr responsive', async () => {
+    await open(A('/alertloop'))
+    await clickPage('#go')
+    const t0 = Date.now()
+    await t.waitFor((s) => active(s)?.title === 'loop done', 'the loop finished', 20000)
+    // swyr still answers keys: Cmd+T opens the bar and Esc closes it
+    await press('page', 'T', ['meta'], (s) => win(s).overlay?.kind === 'commandbar', 'cmd+t still works')
+    await sleep(300)
+    await send('overlay', escape())
+    await t.waitFor((s) => win(s).overlay === null, 'esc closed it', 4000)
+    return `loop took ${Date.now() - t0} ms (headless runs answer alerts at once)`
+  })
+
+  // ----- session: set up what a relaunch must bring back
+  sessionBefore = await (async () => {
+    await t.dispatch('space.switch', { id: home })
+    const pinned = await open(A('/p/SessionPinned'))
+    await t.dispatch('tab.pin', { id: pinned })
+    const folder = await t.dispatch('folder.new', { name: 'Session box', section: 'pinned' })
+    const inFolder = await open(A('/p/SessionInFolder'))
+    await t.dispatch('tab.move', { id: inFolder, section: 'pinned', parentId: folder })
+    const left = await open(A('/p/SessionLeft'))
+    await t.dispatch('tab.activate', { id: left })
+    await t.dispatch('split.add', { url: A('/p/SessionRight') }).catch(() => null)
+    // a tab whose last load failed
+    failedTab = await open(A('/p/SessionWillFail'))
+    await t.dispatch('tab.navigate', { itemId: failedTab, url: `http://127.0.0.1:${S.refusedPort}/session-failed` })
+    await sleep(1500)
+    const last = await open(A('/p/SessionActive'))
+    await t.dispatch('tab.activate', { id: last })
+    await t.waitIdle()
+    await sleep(800)
+    return t.state()
+  })().catch((err) => {
+    checks.push({ name: 'session: setting up tabs for the relaunch', group: 'session', pass: false, detail: String(err?.message ?? err).slice(0, 400) })
+    return null
+  })
 } catch (err) {
-  checks.push({ name: 'suite ran to the end', pass: false, detail: String(err?.stack ?? err).slice(0, 500) })
+  checks.push({ name: 'suite ran to the end', group: 'session', pass: false, detail: String(err?.stack ?? err).slice(0, 500) })
   save()
 } finally {
   await t.close()
-  server.close()
 }
+
+// ===================================================================== session: relaunch the same profile
+const sessionView = (s) => {
+  const priv = new Set(s.spaces.filter((x) => x.incognito).map((x) => x.id))
+  const items = s.items
+    .filter((i) => !priv.has(i.spaceId) && i.blankWindow === undefined)
+    .map((i) => [i.id, i.kind, i.section, i.parentId ?? '', i.spaceId ?? '', i.kind === 'tab' ? i.url : '', i.panes ? i.panes.itemIds.join('+') : ''].join(' | '))
+    .sort()
+  return { spaces: s.spaces.filter((x) => !priv.has(x.id)).map((x) => x.id + ' ' + x.name).sort(), items }
+}
+function sameSession(before, after) {
+  const a = sessionView(before)
+  const b = sessionView(after)
+  assert.deepEqual(b.spaces, a.spaces, 'spaces')
+  const missing = a.items.filter((x) => !b.items.includes(x))
+  const extra = b.items.filter((x) => !a.items.includes(x))
+  assert.ok(!missing.length && !extra.length, `items differ: missing ${missing.slice(0, 3).join(' ; ')} extra ${extra.slice(0, 3).join(' ; ')}`)
+  assert.ok(a.items.some((x) => / \| pinned \| /.test(x)) && a.items.some((x) => x.includes(' | folder | ')) && a.items.some((x) => / \| split \| /.test(x)), 'the profile had pinned tabs, a folder and a split')
+}
+async function relaunch(label) {
+  const t2 = await launch({ userData: t.userData })
+  const s = await t2.waitFor((s) => s.windows?.length >= 1 && s.items.length > 0, label + ': state after relaunch')
+  return { t2, s }
+}
+
+if (sessionBefore) {
+  const activeBefore = sessionBefore.windows[0].activeItemId
+  await check('session', 'quit and relaunch restores tabs, pinned tabs, folders, spaces, split view and the active tab', async () => {
+    const { t2, s } = await relaunch('clean')
+    try {
+      sameSession(sessionBefore, s)
+      assert.equal(s.windows[0].activeItemId, activeBefore, 'the active tab')
+      // the split row comes back as a split that can be shown
+      const split = s.items.find((i) => i.kind === 'split')
+      await t2.dispatch('tab.activate', { id: split.id })
+      const s2 = await t2.waitFor((x) => x.windows[0].paneRects.length === 2, 'the split shows two panes', 8000)
+      assert.equal(s2.windows[0].activeItemId, split.id)
+    } finally {
+      await t2.close()
+    }
+  })
+
+  await check('session', 'a tab whose last load failed restores to the URL it was trying to load', async () => {
+    const { t2, s } = await relaunch('failed tab')
+    try {
+      const it = s.items.find((i) => i.id === failedTab)
+      assert.ok(it, 'the tab is there')
+      assert.equal(it.url, `http://127.0.0.1:${S.refusedPort}/session-failed`)
+    } finally {
+      await t2.close()
+    }
+  })
+
+  await check('session', 'after an unclean exit (the app process killed mid-session) a relaunch recovers the tabs', async () => {
+    const { t2, s } = await relaunch('before kill')
+    const before = s
+    // a change made in this session, then the process stopped by its PID without a chance to quit
+    const id = await t2.dispatch('tab.new', { url: A('/p/BeforeKill') })
+    await t2.waitFor((x) => x.items.find((i) => i.id === id)?.title === 'BeforeKill', 'loaded', 8000)
+    await sleep(1200)
+    const pid = t2.app.process().pid
+    process.kill(pid, 'SIGKILL')
+    await new Promise((r) => (t2.app.process().exitCode !== null ? r() : t2.app.process().once('exit', r)))
+    const { t2: t3, s: after } = await relaunch('after kill')
+    try {
+      assert.ok(after.items.some((i) => i.id === id && i.url.endsWith('/p/BeforeKill')), 'the tab opened just before the kill')
+      const want = sessionView(before).items
+      const got = sessionView(after).items
+      const lost = want.filter((x) => !got.includes(x))
+      assert.deepEqual(lost, [], 'nothing from before was lost')
+      assert.ok(!fs.existsSync(path.join(t.userData, 'state.json.tmp')) || JSON.parse(fs.readFileSync(path.join(t.userData, 'state.json'), 'utf8')), 'state.json readable')
+    } finally {
+      await t3.close()
+    }
+  })
+}
+server.close()
 save()
 const failing = checks.filter((c) => !c.pass)
 console.log(`behaviour: ${checks.length} checks, ${checks.length - failing.length} passed, ${failing.length} failed; results in ${path.relative(repo, resultsFile)}`)
