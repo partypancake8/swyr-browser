@@ -8,7 +8,7 @@ import path from 'node:path'
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { repo, sleep } from '../tests/harness.mjs'
+import { repo, sleep, testElectron } from '../tests/harness.mjs'
 import { watchdog } from './watchdog.mjs'
 
 watchdog('perf', 35)
@@ -44,6 +44,7 @@ const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => s
 /** the built app under the test hook, like tests/harness.mjs, with throttling left as it is in a normal launch */
 async function launch({ userData }) {
   const app = await _electron.launch({
+    executablePath: testElectron(),
     args: ['-r', path.join(repo, 'qa/perf-switches.cjs'), path.join(repo, 'out/main/index.js')],
     env: { ...process.env, SWYR_TEST: '1', SWYR_USER_DATA: userData, SWYR_SKIP_ONBOARDING: '1' },
     timeout: 60000
@@ -104,6 +105,53 @@ const median = (xs) => {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
 }
 const round = (v, d = 1) => Math.round(v * 10 ** d) / 10 ** d
+
+/**
+ * CPU metrics depend on what else the Mac is doing: on a busy machine swyr's processes share cores and land on
+ * efficiency cores, and the same idle work costs more CPU time. Every CPU window therefore also measures the CPU
+ * used outside the app at the same moment (all cores' busy time from os.cpus() minus the app's own CPU time). A
+ * window with more than BUSY_CORES of outside load is measured again, up to 3 times; a CPU metric with no quiet
+ * window in any run is reported "noisy" and does not fail --compare. A regression measured on a quiet machine still
+ * fails it. The load-independent counters (hidden tabs, frames and timer callbacks per second, loaded views, RSS,
+ * state writes) are gated as before.
+ */
+const BUSY_CORES = Number(process.env.SWYR_PERF_BUSY_CORES) || 1
+const BUSY_RETRIES = 3
+const busyCoreSeconds = () => os.cpus().reduce((a, c) => a + (c.times.user + c.times.nice + c.times.sys + c.times.irq) / 1000, 0)
+const cpuDelta = (m0, m1) => {
+  const byPid = new Map(m0.map((m) => [m.pid, m.cpu]))
+  // cumulative CPU seconds used by processes alive at both samples
+  return m1.reduce((a, m) => (byPid.has(m.pid) ? a + Math.max(0, m.cpu - byPid.get(m.pid)) : a), 0)
+}
+/** the app's CPU (percent of one core) over a window, with the load outside the app; measured again while busy */
+async function cpuWindow(sample, seconds, label) {
+  for (let attempt = 1; ; attempt++) {
+    const m0 = await sample()
+    const c0 = busyCoreSeconds()
+    const w0 = performance.now()
+    await sleep(seconds * 1000)
+    const m1 = await sample()
+    const c1 = busyCoreSeconds()
+    const elapsed = (performance.now() - w0) / 1000
+    const appSec = cpuDelta(m0, m1)
+    const outside = Math.max(0, c1 - c0 - appSec) / elapsed
+    const quiet = outside <= BUSY_CORES
+    if (quiet || attempt > BUSY_RETRIES) {
+      if (!quiet) console.log(`${label}: the machine stayed busy (${round(outside, 2)} cores outside the app); reported as noisy`)
+      return { pct: (appSec / elapsed) * 100, outside, quiet }
+    }
+    console.log(`${label}: busy machine, ${round(outside, 2)} cores used outside the app; measuring again (${attempt}/${BUSY_RETRIES})`)
+  }
+}
+/** outside load over a stretch that cannot be repeated (tab opens): measured, and noisy when busy */
+function loadMeter() {
+  const c0 = busyCoreSeconds()
+  const w0 = performance.now()
+  return (appSec) => {
+    const outside = Math.max(0, busyCoreSeconds() - c0 - appSec) / ((performance.now() - w0) / 1000)
+    return { outside, quiet: outside <= BUSY_CORES }
+  }
+}
 
 async function metrics(t) {
   return t.app.evaluate(({ app }) =>
@@ -215,12 +263,17 @@ async function heavyRun(r) {
   try {
     await waitReady(t)
     await sleep(2000)
+    const all0 = await metrics(t)
     const c0 = await cpuByRole(t)
+    const load = loadMeter()
     await openTabs(t, 100, 110)
     await sleep(3000)
     const c1 = await cpuByRole(t)
+    const { outside, quiet } = load(cpuDelta(all0, await metrics(t)))
     r.heavyMainCpu = c1.main - c0.main
     r.heavyUiCpu = c1.shell - c0.shell + (c1.overlay - c0.overlay)
+    r.load ??= {}
+    r.load.heavyMainCpu = r.load.heavyUiCpu = { outside, quiet }
     r.heavyTabSwitch = await switchLatency(t)
     r.heavyStateSize = fs.statSync(path.join(userData, 'state.json')).size / 1024
   } finally {
@@ -236,8 +289,8 @@ async function heavyRun(r) {
  * can only be measured without it.
  */
 async function launchStdio({ userData, env = {}, args = [] }) {
-  const electron = createRequire(path.join(repo, 'package.json'))('electron')
-  const proc = spawn(electron, [...args, path.join(repo, 'out/main/index.js')], {
+  // the test copy of Electron (tests/harness.mjs): no Dock icon and no activation from the first instant
+  const proc = spawn(testElectron(), [...args, path.join(repo, 'out/main/index.js')], {
     env: { ...process.env, SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_USER_DATA: userData, SWYR_SKIP_ONBOARDING: '1', ...env },
     stdio: ['pipe', 'pipe', 'ignore']
   })
@@ -340,14 +393,10 @@ async function shownRun(r) {
     if (!r.shownFgVisible) console.log('shown run: the active tab did not report visible; the window was not treated as shown', JSON.stringify(fg))
     // idle CPU over 30 s, 1 active + 10 background fixture tabs
     await sleep(2000)
-    const m0 = await t.call('appMetrics')
-    const w0 = performance.now()
-    await sleep(30000)
-    const m1 = await t.call('appMetrics')
-    const elapsed = (performance.now() - w0) / 1000
-    const byPid = new Map(m0.map((m) => [m.pid, m.cpu]))
-    const cpuSec = m1.reduce((a, m) => (byPid.has(m.pid) ? a + Math.max(0, m.cpu - byPid.get(m.pid)) : a), 0)
-    r.shownIdleCpu = (cpuSec / elapsed) * 100
+    const w = await cpuWindow(() => t.call('appMetrics'), 30, 'shown idle CPU')
+    r.shownIdleCpu = w.pct
+    r.load ??= {}
+    r.load.shownIdleCpu = { outside: w.outside, quiet: w.quiet }
     // a tab opened in the background (Cmd+click) that was never on screen
     const before = new Set((await t.state()).items.map((i) => i.id))
     await t.dispatch('tab.new', { url: pageUrl(300), background: true })
@@ -417,25 +466,22 @@ async function oneRun(run) {
     let last = sig()
     let writes = 0
     let size = 0
+    // writes are counted over exactly 60 s, however long the CPU window takes on a busy machine
+    const p0 = performance.now()
     const poll = setInterval(() => {
       const s = sig()
-      if (s !== last) {
+      if (s !== last && performance.now() - p0 <= 60000) {
         writes++
         last = s
         size = Number(s.split(':')[2]) || size
       }
     }, 20)
-    const m0 = await metrics(t)
-    const w0 = performance.now()
-    await sleep(30000)
-    const m1 = await metrics(t)
-    const elapsed = (performance.now() - w0) / 1000
-    const byPid = new Map(m0.map((m) => [m.pid, m.cpu]))
-    // cumulative CPU seconds used by processes alive at both samples, as a percent of one core
-    const cpuSec = m1.reduce((a, m) => (byPid.has(m.pid) ? a + Math.max(0, m.cpu - byPid.get(m.pid)) : a), 0)
-    r.idleCpu = (cpuSec / elapsed) * 100
+    const w = await cpuWindow(() => metrics(t), 30, 'idle CPU')
+    r.idleCpu = w.pct
+    r.load ??= {}
+    r.load.idleCpu = { outside: w.outside, quiet: w.quiet }
     r.loadedAtIdle = (await t.state()).windows[0].loaded.length
-    await sleep(30000)
+    await sleep(Math.max(0, 60000 - (performance.now() - p0)) + 100)
     clearInterval(poll)
     r.stateWrites = writes
     try {
@@ -512,7 +558,7 @@ async function oneRun(run) {
   await heavyRun(r)
   await shownRun(r)
   await unloadRun(r)
-  console.log(`run ${run}:`, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, round(v)]))))
+  console.log(`run ${run}:`, JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => k !== 'load').map(([k, v]) => [k, round(v)]))))
   return r
 }
 
@@ -564,23 +610,43 @@ const result = {
   date: new Date().toISOString(),
   runs: RUNS,
   aggregate: 'median of runs',
-  metrics: DEFS.map(([name, key, unit, how, better = 'lower']) => ({
-    name,
-    value: round(median(runs.map((r) => r[key]))),
-    unit,
-    better,
-    settings: { ...SETTINGS, how },
-    samples: runs.map((r) => round(r[key]))
-  }))
+  busyCores: BUSY_CORES,
+  metrics: DEFS.map(([name, key, unit, how, better = 'lower']) => {
+    const samples = runs.map((r) => round(r[key]))
+    const loads = runs.map((r) => r.load?.[key])
+    if (!loads.some(Boolean)) return { name, value: round(median(runs.map((r) => r[key]))), unit, better, settings: { ...SETTINGS, how }, samples }
+    // a CPU metric: the median of the windows measured on a quiet machine, or "noisy" when there were none
+    const quiet = runs.filter((r) => r.load?.[key]?.quiet).map((r) => r[key])
+    return {
+      name,
+      value: round(median(quiet.length ? quiet : runs.map((r) => r[key]))),
+      unit,
+      better,
+      settings: { ...SETTINGS, how },
+      samples,
+      status: quiet.length ? 'measured' : 'noisy',
+      outsideLoadCores: loads.map((l) => round(l?.outside ?? 0, 2)),
+      quietSamples: quiet.length
+    }
+  })
 }
 fs.writeFileSync(path.join(outDir, 'perf-results.json'), JSON.stringify(result, null, 2) + '\n')
-for (const m of result.metrics) console.log(`${m.name.padEnd(26)} ${String(m.value).padStart(9)} ${m.unit}   [${m.samples.join(', ')}]`)
+for (const m of result.metrics) {
+  const load = m.outsideLoadCores ? `  outside load ${m.outsideLoadCores.join(', ')} cores${m.status === 'noisy' ? ', NOISY' : ''}` : ''
+  console.log(`${m.name.padEnd(26)} ${String(m.value).padStart(9)} ${m.unit}   [${m.samples.join(', ')}]${load}`)
+}
 
 const save = opt('--save-baseline', '')
 if (save === 'before' || save === 'after') {
   const base = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : {}
   const label = opt('--label', '')
   const block = { date: result.date, runs: RUNS, ...(label ? { label } : {}), metrics: result.metrics.map(({ name, value, unit, better, settings }) => ({ name, value, unit, better, settings })) }
+  // a baseline must come from a quiet machine
+  const noisy = result.metrics.filter((m) => m.status === 'noisy').map((m) => m.name)
+  if (noisy.length) {
+    console.error(`not saving a baseline: ${noisy.join(', ')} measured only on a busy machine`)
+    process.exit(1)
+  }
   if (save === 'before') {
     base.note = 'medians of npm run perf; "metrics" is the code before the performance fixes, "after" once they landed'
     base.date = block.date
@@ -607,6 +673,10 @@ if (flag('--compare')) {
     const b = ref.find((x) => x.name === m.name)
     if (!b) continue
     if (m.better === 'info') continue
+    if (m.status === 'noisy') {
+      console.log(`noisy ${m.name}: ${m.value} vs ${b.value} (busy machine in every run: ${m.outsideLoadCores.join(', ')} cores outside the app; not gated)`)
+      continue
+    }
     const slack = SLACK_BY_NAME[m.name] ?? SLACK[m.unit] ?? 0
     const limit = m.better === 'higher' ? b.value * 0.75 - slack : b.value * 1.25 + slack
     const bad = m.better === 'higher' ? m.value < limit : m.value > limit
