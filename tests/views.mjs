@@ -120,6 +120,11 @@ try {
   assert.match(s.items.find((i) => i.id === pin.id).url, /example\.com\/pinned/, 'pinned tab stays on its page')
   await key('swyr://overlay', 'Escape', [])
   s = await t.waitFor((s) => !s.windows[0].preview && !s.windows[0].overlay, 'escape closed preview')
+  // a click in the page first: swyr's popup blocker lets a page open a window only right after a person acts in it
+  await t.app.evaluate(({ webContents }, u) => {
+    const wc = webContents.getAllWebContents().find((w) => w.getURL().startsWith(u))
+    for (const type of ['mouseDown', 'mouseUp']) wc.sendInputEvent({ type, x: 5, y: 5, button: 'left', clickCount: 1 })
+  }, 'https://example.com/pinned')
   await tabJs('https://example.com/pinned', `window.open('https://example.net/popup'); 1`)
   s = await t.waitFor((s) => s.windows[0].preview?.url.includes('example.net/popup'), 'preview from window.open')
   await t.dispatch('commandbar.open', { mode: 'new' })

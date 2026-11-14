@@ -18,6 +18,7 @@ import { registerUpdateCommands, startUpdateChecks } from './updates/Updater'
 import { installHardening } from './security/Hardening'
 import { installQuitGuard } from './util/QuitGuard'
 import { installNoFocus } from './test/NoFocus'
+import { installPageDialogs } from './dialogs/PageDialogs'
 
 const TEST = process.env.SWYR_TEST === '1'
 // test runs never activate, show a Dock icon or put anything on screen; first, before the app finishes launching
@@ -105,6 +106,7 @@ if (!gotLock) {
     setupDefaultSession()
     core = new Core()
     initPlatform(core)
+    installPageDialogs(core)
     core.commands.register('archive.runAuto', ({ core: c }, p) => runAutoArchive(c, typeof p.now === 'number' && Number.isFinite(p.now) ? p.now : undefined))
     const c0 = core
     registerUpdateCommands(core.commands, () => c0.store.notify()) // round 7: in-app updates

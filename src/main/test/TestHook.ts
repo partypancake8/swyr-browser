@@ -8,7 +8,7 @@ import { PREVIEW_RADIUS } from '../layout/Layout'
 import { MINI_RADIUS } from '../windows/MiniWindow'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { activePartition, platformRuntime } from '../commands/platform'
+import { activePartition, platformRuntime, testAppLinks } from '../commands/platform'
 import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
 
@@ -44,6 +44,11 @@ export interface SwyrTestHook {
   // performance suite
   /** app.getAppMetrics() per process: pid, type, working set (KB) and cumulative CPU seconds */
   appMetrics?(): Array<{ pid: number; type: string; kb: number; cpu: number }>
+  // behaviour suite, pass 2
+  /** app links (mailto:, tel:...) handed to macOS so far; a test run records them and opens nothing */
+  appLinks?(): string[]
+  /** send input events to a main window's active page, shell or overlay by window id */
+  sendInputIn?(windowId: number, target: 'page' | 'shell' | 'overlay', events: Array<Electron.InputEvent & { wait?: number }>): Promise<boolean>
 }
 
 declare global {
@@ -228,10 +233,18 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   }
   const target = (w: SwyrWindow | undefined, which: 'page' | 'shell' | 'overlay'): WebContents | undefined =>
     which === 'page' ? w?.activeContents() : which === 'shell' ? w?.shell.webContents : w?.overlay.webContents
+  hook.appLinks = () => [...testAppLinks]
+  hook.sendInputIn = async (windowId, which, events) => {
+    const core = await ready
+    return sendTo(() => core.windows.find((x) => x.id === windowId && !x.closed), which, events)
+  }
   hook.sendInput = async (which, events) => {
     const core = await ready
+    return sendTo(() => core.first(), which, events)
+  }
+  const sendTo = async (win: () => SwyrWindow | undefined, which: 'page' | 'shell' | 'overlay', events: Array<Electron.InputEvent & { wait?: number }>): Promise<boolean> => {
     for (let i = 0; i < 100; i++) {
-      const wc = target(core.first(), which)
+      const wc = target(win(), which)
       if (wc && !wc.isDestroyed() && !wc.isLoading()) {
         for (const e of events) {
           if (e.wait) await new Promise((r) => setTimeout(r, e.wait))

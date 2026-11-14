@@ -94,6 +94,10 @@ function viewerOf(w: SwyrWindow | undefined): { incognito: boolean; profileId: s
 }
 
 /** platform runtime state; with a window, downloads are the ones that window may list */
+
+/** app links link.openExternal handed to macOS in a headless test run (nothing is opened there) */
+export const testAppLinks: string[] = []
+
 export function platformRuntime(w?: SwyrWindow): PlatformRuntime {
   if (!P) {
     return { extensions: [], downloads: [], adblockStats: { blocked: 0, perTab: {} }, downloadsPanel: [], defaultBrowser: false, adblockLists: 'bundled', downloadDirectory: '', update: updateRuntime() }
@@ -654,7 +658,11 @@ export function registerPlatformCommands(c: Commands): void {
     const kind = externalOpenKind(url)
     if (!url || !kind) return false
     if (kind === 'app') {
-      if (core.test) return true
+      if (core.test) {
+        // headless test runs record the hand-off instead of opening another app
+        testAppLinks.push(cleanUrl(url))
+        return true
+      }
       return shell.openExternal(cleanUrl(url), { activate: true }).then(
         () => true,
         () => false

@@ -13,6 +13,8 @@ import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { fetchTitle } from './lazyTitle'
+import { hasGesture } from '../security/UserGesture'
+import { popupContents, popupTab } from '../commands/popups'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -373,12 +375,45 @@ export class TabViews {
     wc.setWindowOpenHandler(({ url, disposition }) => {
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
+      // the popup blocker: a page opens a tab only right after a click or key press in it, one per gesture
+      if (!hasGesture(wc, true)) {
+        this.w.toast('Pop-up blocked')
+        return { action: 'deny' }
+      }
       if (disposition !== 'background-tab' && /^https?:/i.test(url) && previewSource(item())) {
         void core.commands.run('preview.open', { url, fromItemId: id }, this.w)
         return { action: 'deny' }
       }
-      void core.commands.run('tab.new', { url, background: disposition === 'background-tab' }, this.w)
-      return { action: 'deny' }
+      if (disposition === 'background-tab') {
+        void core.commands.run('tab.new', { url, background: true }, this.w)
+        return { action: 'deny' }
+      }
+      // a foreground tab on the contents Chromium made, so the opener keeps its handle to the popup
+      return popupTab(core, this.w, id, url)
+    })
+    // contents that went away on their own (a popup closed by script, a page closed after its beforeunload ran, the
+    // views of a window being closed): the dead view leaves at once, and a popup closed by script takes its tab along
+    wc.once('destroyed', () => {
+      if (this.w.closed || appQuitting() || this.views.get(id) !== view) return
+      if (this.attached.includes(id) && !this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(view)
+      this.attached = this.attached.filter((x) => x !== id)
+      this.views.delete(id)
+      this.runtime.delete(id)
+      this.revived.delete(id)
+      this.mru = this.mru.filter((x) => x !== id)
+      this.w.media.forget(id)
+      try {
+        extensionsService()?.tabRemoved(wc)
+      } catch {
+        /* the extensions host already let go of it */
+      }
+      if (popupContents.has(wc)) {
+        setImmediate(() => {
+          if (this.w.closed || this.w.win.isDestroyed() || appQuitting()) return
+          if (core.store.state.items.some((i) => i.id === id)) void core.commands.run('tab.close', { id, force: true }, this.w).catch(() => undefined)
+        })
+      }
+      core.scheduleBroadcast()
     })
     this.w.media.wire(id, wc)
     // clicking into a pane of the active split focuses that pane

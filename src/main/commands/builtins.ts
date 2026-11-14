@@ -17,6 +17,7 @@ import { routeSplitClose } from './split'
 import { registerAppCommands } from './app'
 import { registerSuggest } from '../search/Suggest'
 import { isCodeUrl } from '../security/urlPolicy'
+import { closeAsking, startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -209,6 +210,11 @@ export function registerBuiltins(c: Commands): void {
       return 'window'
     }
     if (!w || !item) return false
+    // a web page gets to run its beforeunload handlers first, and one that asks to stay gets the Leave dialog
+    const page = w.tabs.get(item.id)?.webContents
+    if (p.force !== true && page && !page.isDestroyed() && /^https?:/i.test(page.getURL())) {
+      return closeAsking(page, () => core.commands.run('tab.close', { ...p, id: item.id, force: true }, w)).then((how) => how === 'closed' || how)
+    }
     if (item.section !== 'today' && p.remove !== true) {
       // pinned and favorite tabs stay in the sidebar; closing unloads them
       if (w.activeItemId === item.id) {
@@ -242,8 +248,8 @@ export function registerBuiltins(c: Commands): void {
     fn(wc, w)
     return true
   }
-  c.register('tab.back', withContents((wc) => wc.navigationHistory.canGoBack() && wc.navigationHistory.goBack()))
-  c.register('tab.forward', withContents((wc) => wc.navigationHistory.canGoForward() && wc.navigationHistory.goForward()))
+  c.register('tab.back', withContents((wc) => wc.navigationHistory.canGoBack() && startNavigation(wc, () => wc.navigationHistory.goBack())))
+  c.register('tab.forward', withContents((wc) => wc.navigationHistory.canGoForward() && startNavigation(wc, () => wc.navigationHistory.goForward())))
   c.register('tab.reload', ({ w }, p) => {
     const wc = w?.activeContents()
     if (!wc) {
@@ -251,8 +257,7 @@ export function registerBuiltins(c: Commands): void {
       if (item && w) w.activate(item.id)
       return Boolean(item)
     }
-    if (p.hard === true) wc.reloadIgnoringCache()
-    else wc.reload()
+    startNavigation(wc, () => (p.hard === true ? wc.reloadIgnoringCache() : wc.reload()))
     return true
   })
   c.register('tab.hardReload', ({ core, w }) => core.commands.run('tab.reload', { hard: true }, w))

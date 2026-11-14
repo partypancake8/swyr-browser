@@ -118,6 +118,9 @@ export class Extensions {
   /** the tab swyr last reported as focused */
   private lastSelected: WebContents | null = null
 
+  /** tabs swyr is letting go of itself (tabRemoved): not a chrome.tabs.remove request */
+  private readonly releasing = new WeakSet<WebContents>()
+
   constructor(private readonly host: ExtensionsHost) {}
 
   /** session hook: called once for every profile session */
@@ -131,7 +134,11 @@ export class Extensions {
         // ignore the echo of our own tabSelected call
         if (!this.selecting) host.selectTab(wc)
       },
-      removeTab: (wc) => host.closeTab(wc),
+      // the library calls this for chrome.tabs.remove and also whenever swyr itself stops tracking a tab; only the
+      // first is a request to close it (closing a window used to archive every tab that window had loaded)
+      removeTab: (wc) => {
+        if (!this.releasing.has(wc)) host.closeTab(wc)
+      },
       createWindow: async (details) => host.createWindow(Array.isArray(details.url) ? details.url[0] : details.url)
     })
     ece.on('browser-action-popup-created', (popup: PopupLike) => this.popupCreated(popup))
@@ -375,10 +382,13 @@ export class Extensions {
   }
 
   tabRemoved(wc: WebContents): void {
+    this.releasing.add(wc)
     try {
       if (!wc.isDestroyed()) ElectronChromeExtensions.fromSession(wc.session)?.removeTab(wc)
     } catch {
       /* not tracked */
+    } finally {
+      this.releasing.delete(wc)
     }
   }
 
