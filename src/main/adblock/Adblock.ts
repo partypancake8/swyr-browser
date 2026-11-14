@@ -11,6 +11,10 @@ import type { AdblockStats } from '@shared/types'
 import { BUNDLED_FILTERS } from './bundled'
 
 const DEBUG = process.env.SWYR_DEBUG === '1'
+/** the cached lists are fetched again once they are a week old */
+const LIST_MAX_AGE_MS = 7 * 24 * 3600 * 1000
+/** how long after launch a refresh starts, so it never competes with the first page loads */
+const REFRESH_DELAY_MS = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_ADBLOCK_REFRESH_MS) > 0 ? Number(process.env.SWYR_ADBLOCK_REFRESH_MS) : 120000
 const COSMETIC_CHANNELS = ['@ghostery/adblocker/inject-cosmetic-filters', '@ghostery/adblocker/is-mutation-observer-enabled'] as const
 
 export interface AdblockHost {
@@ -94,8 +98,40 @@ export class Adblock {
       this.engine = full
       this.lists = 'full'
       this.host.changed()
+      this.scheduleRefresh(cachePath)
     } catch (err) {
       console.warn('[swyr] ad blocker: using the bundled list (prebuilt lists unavailable)', (err as Error).message)
+    }
+  }
+
+  /** a cached engine older than LIST_MAX_AGE_MS is fetched again in the background a while after launch */
+  private scheduleRefresh(cachePath: string): void {
+    let age = 0
+    try {
+      age = Date.now() - fs.statSync(cachePath).mtimeMs
+    } catch {
+      return
+    }
+    if (age < LIST_MAX_AGE_MS) return
+    const timer = setTimeout(() => void this.refresh(cachePath), REFRESH_DELAY_MS)
+    timer.unref()
+  }
+
+  private async refresh(cachePath: string): Promise<void> {
+    try {
+      const fetchImpl = (url: string) => net.fetch(url)
+      // reading always fails, so the lists are fetched; the new engine replaces the cache and the current engine
+      const fresh = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl, {
+        path: cachePath,
+        read: async () => {
+          throw new Error('refresh')
+        },
+        write: async (p: string, buf: Uint8Array) => fs.promises.writeFile(p, buf)
+      })
+      this.engine = fresh
+      this.host.changed()
+    } catch (err) {
+      console.warn('[swyr] ad blocker: list refresh failed; keeping the cached lists', (err as Error).message)
     }
   }
 
