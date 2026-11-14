@@ -6,11 +6,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { repo, sleep } from '../tests/harness.mjs'
 import { watchdog } from './watchdog.mjs'
 
-watchdog('perf', 20)
+watchdog('perf', 35)
 
 const { _electron } = createRequire(path.join(repo, 'package.json'))('playwright')
 
@@ -30,7 +31,7 @@ delete process.env.SWYR_WARM_TABS
 process.env.SWYR_RENDERER_LIMIT = process.env.SWYR_PERF_RENDERER_LIMIT || '64'
 const SETTINGS = {
   build: 'production (electron-vite build, out/)',
-  window: 'hidden (SWYR_TEST=1)',
+  window: 'hidden (SWYR_TEST=1), except the *_shown metrics: shown off screen (SWYR_TEST_SHOWN=1), no Playwright',
   warmTabs: 'app default (SWYR_WARM_TABS unset)',
   rendererProcessLimit: process.env.SWYR_RENDERER_LIMIT,
   userData: 'fresh temp dir per run, seeded with the ad blocker cache of a warm-up launch (a returning user)',
@@ -228,6 +229,159 @@ async function heavyRun(r) {
   }
 }
 
+/**
+ * The app started without Playwright, driven over the test hook's stdin channel (SWYR_TEST_STDIO). Playwright turns on
+ * focus emulation for every page it attaches to, which counts as a capture: every webContents then reports
+ * isBeingCaptured() and stays "visible", so no page is ever hidden or throttled under it. Background tab behaviour
+ * can only be measured without it.
+ */
+async function launchStdio({ userData, env = {}, args = [] }) {
+  const electron = createRequire(path.join(repo, 'package.json'))('electron')
+  const proc = spawn(electron, [...args, path.join(repo, 'out/main/index.js')], {
+    env: { ...process.env, SWYR_TEST: '1', SWYR_TEST_STDIO: '1', SWYR_USER_DATA: userData, SWYR_SKIP_ONBOARDING: '1', ...env },
+    stdio: ['pipe', 'pipe', 'ignore']
+  })
+  const waiting = new Map()
+  let seq = 0
+  let buf = ''
+  proc.stdout.setEncoding('utf8')
+  proc.stdout.on('data', (d) => {
+    buf += d
+    let i
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i)
+      buf = buf.slice(i + 1)
+      if (!line.startsWith('SWYR-TEST-REPLY ')) continue
+      const m = JSON.parse(line.slice(16))
+      waiting.get(m.id)?.(m)
+      waiting.delete(m.id)
+    }
+  })
+  const call = (method, ...a) =>
+    withTimeout(
+      new Promise((res, rej) => {
+        const id = ++seq
+        waiting.set(id, (m) => (m.error ? rej(new Error(m.error)) : res(m.value)))
+        proc.stdin.write(JSON.stringify({ id, method, args: a }) + '\n')
+      }),
+      20000,
+      method
+    )
+  const t = {
+    proc,
+    call,
+    state: () => call('getState'),
+    dispatch: (c, p) => call('dispatch', c, p),
+    async waitFor(pred, label, ms = 30000) {
+      const t0 = Date.now()
+      while (Date.now() - t0 < ms) {
+        const s = await t.state().catch(() => null)
+        if (s && pred(s)) return s
+        await sleep(250)
+      }
+      throw new Error('timeout waiting for ' + label)
+    },
+    async close() {
+      const gone = new Promise((r) => proc.once('exit', r))
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGTERM')
+      await Promise.race([gone, sleep(5000)])
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
+    }
+  }
+  return t
+}
+
+/** what a page does over 3 s: its visibility, animation frames per second and 10 ms timer callbacks per second */
+const RATE_PROBE = `new Promise((res) => {
+  let raf = 0, tm = 0
+  const t0 = performance.now()
+  const f = () => { raf++; requestAnimationFrame(f) }
+  requestAnimationFrame(f)
+  const iv = setInterval(() => tm++, 10)
+  setTimeout(() => {
+    clearInterval(iv)
+    const s = (performance.now() - t0) / 1000
+    res({ vis: document.visibilityState, raf: raf / s, timers: tm / s })
+  }, 3000)
+})`
+
+/**
+ * Background tabs in a window that is really shown: the window sits outside every display (SWYR_TEST_SHOWN), never
+ * focused. macOS counts a window off every screen as occluded and Chromium then hides all of its pages, the tab on
+ * screen too, which no real window on a screen does; --disable-backgrounding-occluded-windows turns that one rule off,
+ * so the window behaves like one on a screen. The control is the active tab, which must stay visible.
+ */
+async function shownRun(r) {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-shown-'))
+  seed(userData)
+  const t = await launchStdio({
+    userData,
+    // every one of the 10 background tabs stays loaded, so each one can be asked how it runs
+    env: { SWYR_TEST_SHOWN: '1', SWYR_WARM_TABS: '16', SWYR_RENDERER_LIMIT: process.env.SWYR_RENDERER_LIMIT },
+    args: ['--disable-backgrounding-occluded-windows']
+  })
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'shown window')
+    await sleep(2000)
+    for (let i = 0; i < 11; i++) await t.dispatch('tab.new', { url: pageUrl(200 + i) })
+    await t.waitFor((s) => Object.values(s.windows[0].tabs).every((x) => !x.loading) && s.windows[0].loaded.length >= 11, 'shown tabs loaded')
+    await sleep(3000)
+    const s = await t.state()
+    const active = s.windows[0].activeItemId
+    const bg = s.windows[0].loaded.filter((id) => id !== active)
+    const probes = await Promise.all([active, ...bg].map((id) => t.dispatch('page.runJs', { itemId: id, js: RATE_PROBE }).catch(() => null)))
+    const [fg, ...rest] = probes
+    r.shownFgVisible = fg?.vis === 'visible' ? 1 : 0
+    r.shownFgRaf = fg?.raf ?? 0
+    r.shownBgCount = rest.length
+    r.shownBgHidden = rest.filter((p) => p?.vis === 'hidden').length
+    r.shownBgRaf = median(rest.map((p) => p?.raf ?? 0))
+    r.shownBgTimers = median(rest.map((p) => p?.timers ?? 0))
+    if (!r.shownFgVisible) console.log('shown run: the active tab did not report visible; the window was not treated as shown', JSON.stringify(fg))
+    // idle CPU over 30 s, 1 active + 10 background fixture tabs
+    await sleep(2000)
+    const m0 = await t.call('appMetrics')
+    const w0 = performance.now()
+    await sleep(30000)
+    const m1 = await t.call('appMetrics')
+    const elapsed = (performance.now() - w0) / 1000
+    const byPid = new Map(m0.map((m) => [m.pid, m.cpu]))
+    const cpuSec = m1.reduce((a, m) => (byPid.has(m.pid) ? a + Math.max(0, m.cpu - byPid.get(m.pid)) : a), 0)
+    r.shownIdleCpu = (cpuSec / elapsed) * 100
+    // a tab opened in the background (Cmd+click) that was never on screen
+    const before = new Set((await t.state()).items.map((i) => i.id))
+    await t.dispatch('tab.new', { url: pageUrl(300), background: true })
+    const s2 = await t.waitFor((x) => x.items.some((i) => !before.has(i.id) && /Perf fixture 300/.test(i.title)), 'background-opened tab')
+    const fresh = s2.items.find((i) => !before.has(i.id)).id
+    await sleep(1000)
+    const p = await t.dispatch('page.runJs', { itemId: fresh, js: RATE_PROBE }).catch(() => null)
+    r.shownBgOpenedHidden = p?.vis === 'hidden' ? 1 : 0
+  } finally {
+    await t.close()
+    fs.rmSync(userData, { recursive: true, force: true })
+  }
+}
+
+/** 20 tabs opened, then left alone past the unload time (SWYR_TAB_UNLOAD_MS): what the app holds afterwards */
+async function unloadRun(r) {
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-unload-'))
+  seed(userData)
+  process.env.SWYR_TAB_UNLOAD_MS = '8000'
+  const t = await launch({ userData })
+  delete process.env.SWYR_TAB_UNLOAD_MS
+  try {
+    await waitReady(t)
+    await openTabs(t, 400, 420)
+    const s = await t.waitFor((x) => x.windows[0].loaded.length <= 1, 'background tabs unloaded', 40000)
+    r.loadedAfterUnload = s.windows[0].loaded.length
+    await sleep(3000)
+    r.rssAfterUnload = totalMB(await metrics(t))
+  } finally {
+    await t.close()
+    fs.rmSync(userData, { recursive: true, force: true })
+  }
+}
+
 async function oneRun(run) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-perf-'))
   seed(userData)
@@ -326,10 +480,24 @@ async function oneRun(run) {
     // quit time: app.quit() until the main process exits
     const proc = t.app.process()
     const exited = new Promise((res) => proc.once('exit', res))
+    // the quit path's own steps, stamped inside the app (P-008): what is left after "exit" is process teardown
+    const phases = []
+    const onOut = (d) => {
+      for (const m of String(d).matchAll(/\[perf-quit\] (\S+) (\d+)/g)) phases.push([m[1], Number(m[2])])
+    }
+    proc.stdout?.on('data', onOut)
+    await t.app.evaluate(({ app }) => {
+      const stamp = (name) => process.stdout.write(`[perf-quit] ${name} ${Date.now()}\n`)
+      for (const ev of ['before-quit', 'window-all-closed', 'will-quit', 'quit']) app.on(ev, () => stamp(ev))
+      process.on('exit', () => stamp('exit'))
+    })
     const q0 = performance.now()
+    const d0 = Date.now()
     await t.app.evaluate(({ app }) => setTimeout(() => app.quit(), 0)).catch(() => undefined)
     await Promise.race([exited, sleep(20000)])
     r.quit = performance.now() - q0
+    r.quitInApp = (phases.find(([n]) => n === 'exit')?.[1] ?? d0) - d0
+    console.log(`quit ${round(r.quit)} ms: ` + phases.map(([n, ts]) => `${n} +${ts - d0}`).join(', '))
     if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL')
   } catch (err) {
     try {
@@ -342,6 +510,8 @@ async function oneRun(run) {
     fs.rmSync(userData, { recursive: true, force: true })
   }
   await heavyRun(r)
+  await shownRun(r)
+  await unloadRun(r)
   console.log(`run ${run}:`, JSON.stringify(Object.fromEntries(Object.entries(r).map(([k, v]) => [k, round(v)]))))
   return r
 }
@@ -351,13 +521,28 @@ const DEFS = [
   ['rss_1_tab_mb', 'rss1', 'MB', 'sum of working set over app.getAppMetrics(), 1 fixture tab'],
   ['rss_10_tabs_mb', 'rss10', 'MB', 'same, 10 fixture tabs opened'],
   ['rss_20_tabs_mb', 'rss20', 'MB', 'same, 20 fixture tabs opened'],
-  ['idle_cpu_10_bg_tabs_pct', 'idleCpu', '% of one core', '30 s idle, 1 active + 10 background fixture tabs'],
+  [
+    'idle_cpu_10_bg_tabs_pct',
+    'idleCpu',
+    '% of one core',
+    '30 s idle, 1 active + 10 background fixture tabs, hidden window under Playwright. HARNESS ARTIFACT for background tabs: Playwright focus emulation keeps every page captured and visible, so nothing is throttled here; real use is idle_cpu_10_bg_tabs_shown_pct'
+  ],
+  ['idle_cpu_10_bg_tabs_shown_pct', 'shownIdleCpu', '% of one core', '30 s idle, 1 active + 10 loaded background fixture tabs, window shown off screen, no Playwright (P-001)'],
+  ['bg_tab_visibility_hidden_count', 'shownBgHidden', 'tabs', 'of 10 loaded background tabs in the shown window, how many report document.visibilityState "hidden"', 'higher'],
+  ['fg_tab_visible_shown', 'shownFgVisible', 'tabs', 'control: 1 when the active tab of the shown window reports "visible"', 'higher'],
+  ['bg_opened_tab_hidden_shown', 'shownBgOpenedHidden', 'tabs', '1 when a tab opened in the background (never on screen) reports "hidden" in the shown window', 'higher'],
+  ['fg_tab_raf_per_s_shown', 'shownFgRaf', 'frames/s', 'requestAnimationFrame callbacks per second in the active tab of the shown window (control)', 'info'],
+  ['bg_tab_raf_per_s_shown', 'shownBgRaf', 'frames/s', 'median requestAnimationFrame callbacks per second over the 10 background tabs of the shown window'],
+  ['bg_tab_timer_hz_shown', 'shownBgTimers', 'callbacks/s', 'median 10 ms setInterval callbacks per second over the 10 background tabs of the shown window (100 unthrottled)'],
+  ['rss_after_idle_unload_mb', 'rssAfterUnload', 'MB', 'total working set with 20 fixture tabs opened, after the background tabs passed the unload time (SWYR_TAB_UNLOAD_MS=8000)'],
+  ['loaded_views_after_unload', 'loadedAfterUnload', 'views', 'tab views still loaded after the unload time, of 20 tabs (the active one expected)'],
   ['tab_switch_ms', 'tabSwitch', 'ms', 'median of 20 switches among 4 warm tabs, until the sidebar row is active'],
   ['command_bar_open_ms', 'commandBar', 'ms', 'median of 10 opens, until the command input has focus'],
   ['live_webcontents_after_close', 'liveAfterClose', 'webContents', 'live webContents after closing 19 of 20 tabs (shell, overlay, 1 tab expected)'],
   ['rss_after_close_mb', 'rssAfterClose', 'MB', 'total working set 3 s after closing 19 of 20 tabs'],
   ['quit_ms', 'quit', 'ms', 'app.quit() until the main process exits, 1 tab left open'],
-  ['heavy_tab_switch_ms', 'heavyTabSwitch', 'ms', 'tab switch as above, returning-user profile (60 pinned tabs, 2000 archive entries)'],
+  ['quit_in_app_ms', 'quitInApp', 'ms', 'app.quit() until the main process runs its exit handlers (the rest of quit_ms is process teardown)', 'info'],
+  ['heavy_tab_switch_ms','heavyTabSwitch', 'ms', 'tab switch as above, returning-user profile (60 pinned tabs, 2000 archive entries)'],
   ['heavy_main_cpu_10_opens_s', 'heavyMainCpu', 'CPU s', 'main process CPU seconds while 10 tabs open and load, returning-user profile'],
   ['heavy_ui_cpu_10_opens_s', 'heavyUiCpu', 'CPU s', 'shell + overlay renderer CPU seconds while 10 tabs open and load, returning-user profile'],
   ['heavy_state_json_kb', 'heavyStateSize', 'KB', 'state.json size, returning-user profile'],
@@ -379,10 +564,11 @@ const result = {
   date: new Date().toISOString(),
   runs: RUNS,
   aggregate: 'median of runs',
-  metrics: DEFS.map(([name, key, unit, how]) => ({
+  metrics: DEFS.map(([name, key, unit, how, better = 'lower']) => ({
     name,
     value: round(median(runs.map((r) => r[key]))),
     unit,
+    better,
     settings: { ...SETTINGS, how },
     samples: runs.map((r) => round(r[key]))
   }))
@@ -393,13 +579,18 @@ for (const m of result.metrics) console.log(`${m.name.padEnd(26)} ${String(m.val
 const save = opt('--save-baseline', '')
 if (save === 'before' || save === 'after') {
   const base = fs.existsSync(baselineFile) ? JSON.parse(fs.readFileSync(baselineFile, 'utf8')) : {}
-  const block = { date: result.date, runs: RUNS, metrics: result.metrics.map(({ name, value, unit, settings }) => ({ name, value, unit, settings })) }
+  const label = opt('--label', '')
+  const block = { date: result.date, runs: RUNS, ...(label ? { label } : {}), metrics: result.metrics.map(({ name, value, unit, better, settings }) => ({ name, value, unit, better, settings })) }
   if (save === 'before') {
     base.note = 'medians of npm run perf; "metrics" is the code before the performance fixes, "after" once they landed'
     base.date = block.date
     base.runs = RUNS
     base.metrics = block.metrics
-  } else base.after = block
+  } else {
+    // the previous "after" block stays as history
+    if (base.after) (base.history ??= []).push(base.after)
+    base.after = block
+  }
   fs.writeFileSync(baselineFile, JSON.stringify(base, null, 2) + '\n')
   console.log('baseline', save, 'written')
 }
@@ -407,16 +598,18 @@ if (save === 'before' || save === 'after') {
 if (flag('--compare')) {
   const base = JSON.parse(fs.readFileSync(baselineFile, 'utf8'))
   const ref = base.after?.metrics ?? base.metrics
-  // lower is better for every metric; small absolute slack keeps near-zero values from tripping on noise
-  const SLACK = { ms: 15, MB: 40, '% of one core': 2, writes: 1, KB: 1, views: 0, webContents: 0, 'CPU s': 0.05 }
+  // lower is better unless a metric says otherwise; small absolute slack keeps near-zero values from tripping on noise
+  const SLACK = { ms: 15, MB: 40, '% of one core': 2, writes: 1, KB: 1, views: 0, webContents: 0, 'CPU s': 0.05, tabs: 0, 'frames/s': 2, 'callbacks/s': 2 }
   // quit has rare slow exits (P-008 in bugs/performance.md): one in a few runs takes 150 to 900 ms
   const SLACK_BY_NAME = { quit_ms: 150 }
   let worse = 0
   for (const m of result.metrics) {
     const b = ref.find((x) => x.name === m.name)
     if (!b) continue
-    const limit = b.value * 1.25 + (SLACK_BY_NAME[m.name] ?? SLACK[m.unit] ?? 0)
-    const bad = m.value > limit
+    if (m.better === 'info') continue
+    const slack = SLACK_BY_NAME[m.name] ?? SLACK[m.unit] ?? 0
+    const limit = m.better === 'higher' ? b.value * 0.75 - slack : b.value * 1.25 + slack
+    const bad = m.better === 'higher' ? m.value < limit : m.value > limit
     if (bad) worse++
     console.log(`${bad ? 'WORSE' : 'ok   '} ${m.name}: ${m.value} vs ${b.value} (limit ${round(limit)})`)
   }

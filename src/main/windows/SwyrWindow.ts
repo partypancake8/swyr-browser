@@ -8,6 +8,7 @@ import { computeLayout, type OverlayLayout } from '../layout/Layout'
 import { createShellView } from '../views/ShellView'
 import { createOverlayView } from '../views/OverlayView'
 import { TabViews } from '../views/TabViews'
+import { offscreenWindowOptions, showOffscreen, shownTestWindows } from '../test/Offscreen'
 import type { Core } from './WindowManager'
 import { PreviewController } from '../views/PreviewView'
 import { MediaTracker } from '../media/Media'
@@ -78,7 +79,8 @@ export class SwyrWindow {
       title: 'swyr',
       titleBarStyle: 'hiddenInset',
       trafficLightPosition: TRAFFIC_LIGHTS,
-      backgroundColor: bg
+      backgroundColor: bg,
+      ...offscreenWindowOptions()
     })
     this.id = this.win.id
     this.shell = createShellView(bg)
@@ -93,9 +95,10 @@ export class SwyrWindow {
     }
     this.shell.webContents.on('did-finish-load', () => {
       this.sendState()
-      if (!core.test && !this.shown) {
+      if (!this.shown && (!core.test || shownTestWindows())) {
         this.shown = true
-        this.win.show()
+        if (core.test) showOffscreen(this.win)
+        else this.win.show()
       }
     })
     this.overlay.webContents.on('did-finish-load', () => this.sendState())

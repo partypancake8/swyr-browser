@@ -1,5 +1,5 @@
 // Test hook (SWYR_TEST=1 only): globalThis.__swyr drives the app headlessly.
-import { nativeImage, type NativeImage, type WebContents, type WebContentsView } from 'electron'
+import { app, nativeImage, type NativeImage, type WebContents, type WebContentsView } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Rect, TestState } from '@shared/types'
@@ -41,6 +41,9 @@ export interface SwyrTestHook {
   sendInput?(target: 'page' | 'shell' | 'overlay', events: Array<Electron.InputEvent & { wait?: number }>): Promise<boolean>
   /** which of the first window's contents has keyboard focus */
   focusedTarget?(): 'page' | 'shell' | 'overlay' | null
+  // performance suite
+  /** app.getAppMetrics() per process: pid, type, working set (KB) and cumulative CPU seconds */
+  appMetrics?(): Array<{ pid: number; type: string; kb: number; cpu: number }>
 }
 
 declare global {
@@ -209,6 +212,8 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
     const w = current()?.windows.find((x) => x.id === windowId && !x.closed)
     return partitionOf(w?.activeContents()?.session)
   }
+  hook.appMetrics = () =>
+    app.getAppMetrics().map((m) => ({ pid: m.pid, type: m.type, kb: m.memory.workingSetSize, cpu: m.cpu.cumulativeCPUUsage ?? 0 }))
   hook.setSourceApp = (app) => setSourceAppOverride(app ? { name: app.name ?? '', bundleId: app.bundleId ?? '' } : app)
   hook.probeSourceApp = async () => {
     const t0 = Date.now()
