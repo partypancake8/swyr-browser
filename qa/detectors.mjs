@@ -194,7 +194,9 @@ function detect(rootSelector, excludeSelector, kinds) {
         range.selectNodeContents(textNode)
         const tb = range.getBoundingClientRect()
         const spill = Math.max(tb.bottom - r.bottom, r.top - tb.top)
-        if (tb.height > 0 && spill > 2) push('overflow', el, text, `text ${Math.round(tb.height)}px tall spills ${Math.round(spill)}px out of a ${Math.round(r.height)}px tall box`)
+        // a tight line-height lets the font's content area poke out by a few px by design; a whole wrapped line
+        // spilling out is the defect
+        if (tb.height > 0 && spill > Math.max(2, 0.3 * parseFloat(cs.fontSize))) push('overflow', el, text, `text ${Math.round(tb.height)}px tall spills ${Math.round(spill)}px out of a ${Math.round(r.height)}px tall box`)
       }
     }
   }
@@ -279,8 +281,9 @@ function detect(rootSelector, excludeSelector, kinds) {
         if (/auto|scroll/.test(oy) && e.scrollHeight > e.clientHeight + 1) scrollY = true
         if (ox !== 'visible' || oy !== 'visible') {
           const er = e.getBoundingClientRect()
-          if (ox !== 'visible' && r.left < er.left + e.clientLeft - e.scrollLeft - 1) beforeOrigin = true
-          if (oy !== 'visible' && r.top < er.top + e.clientTop - e.scrollTop - 1) beforeOrigin = true
+          // only a scroll container has a scroll origin; a clipping box that does not scroll is handled below
+          if (/auto|scroll/.test(ox) && r.left < er.left + e.clientLeft - e.scrollLeft - 1) beforeOrigin = true
+          if (/auto|scroll/.test(oy) && r.top < er.top + e.clientTop - e.scrollTop - 1) beforeOrigin = true
           if (ox !== 'visible') clip = { ...clip, l: Math.max(clip.l, er.left), r: Math.min(clip.r, er.right) }
           if (oy !== 'visible') clip = { ...clip, t: Math.max(clip.t, er.top), b: Math.min(clip.b, er.bottom) }
         }
@@ -376,6 +379,8 @@ function detect(rootSelector, excludeSelector, kinds) {
         const tops = kids.map((k) => k.getBoundingClientRect())
         const rowH = row.getBoundingClientRect().height
         if (tops.some((r) => r.height < rowH / 2 && Math.abs(r.top + r.height / 2 - (tops[0].top + tops[0].height / 2)) > rowH / 3)) continue
+        // so is one whose children sit on separate lines (no vertical overlap between two of them)
+        if (/wrap/.test(cs.flexWrap) && tops.some((a) => tops.some((b) => b.top >= a.bottom - 1))) continue
         const centres = kids.map((k) => {
           const b = visualBox(k)
           return { k, c: b.top + b.height / 2 }
