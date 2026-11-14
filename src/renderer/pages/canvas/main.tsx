@@ -260,7 +260,7 @@ function CanvasPage(): ReactNode {
       <header className="canvas-bar relative flex h-12 shrink-0 items-center gap-2 px-3">
         <Shapes size={16} strokeWidth={2} className="shrink-0" />
         <input
-          className="min-w-0 flex-1 bg-transparent text-[16px] font-semibold outline-none"
+          className="min-w-0 flex-1 text-ellipsis bg-transparent text-[16px] font-semibold outline-none"
           value={title}
           placeholder={UNTITLED}
           aria-label="Title"

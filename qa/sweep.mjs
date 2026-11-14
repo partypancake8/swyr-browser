@@ -60,7 +60,7 @@ const PLANTS = {
   },
   'overflow-wrapped': {
     kind: 'overflow',
-    bad: `<button style="${BTN};width:70px;height:28px">Make it yours</button>`,
+    bad: `<button style="${BTN};width:50px;height:28px">Make it yours</button>`,
     good: `<button style="${BTN};height:28px;white-space:nowrap">Make it yours</button>`
   },
   'low-contrast': {
