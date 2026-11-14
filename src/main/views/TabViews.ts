@@ -1,5 +1,6 @@
-// One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent.
-import { WebContentsView, type WebContents } from 'electron'
+// One lazily created WebContentsView per loaded tab, with a warm cache of the 8 most recent; background tabs are
+// unloaded after a while out of sight or under memory pressure, and come back with their history when selected.
+import { app, WebContentsView, type NavigationEntry, type WebContents } from 'electron'
 import type { Item, Rect, TabRuntime } from '@shared/types'
 import { preloadPath } from './ShellView'
 import { profileSession } from '../profiles/Profiles'
@@ -17,6 +18,38 @@ export const WARM_CACHE = 8
 const WARM_LIMIT = process.env.SWYR_TEST === '1' && Number(process.env.SWYR_WARM_TABS) > 0 ? Math.floor(Number(process.env.SWYR_WARM_TABS)) : WARM_CACHE
 export const TAB_RADIUS = 10
 
+const positive = (v: string | undefined): number | undefined => (Number(v) > 0 ? Number(v) : undefined)
+const TEST = process.env.SWYR_TEST === '1'
+/**
+ * a background tab is unloaded after this long out of sight (SWYR_TAB_UNLOAD_MINUTES, default 30; test runs may set
+ * SWYR_TAB_UNLOAD_MS), and background tabs are unloaded oldest first while the app uses more than UNLOAD_RSS_MB
+ */
+export const UNLOAD_AFTER_MS = (TEST ? positive(process.env.SWYR_TAB_UNLOAD_MS) : undefined) ?? (positive(process.env.SWYR_TAB_UNLOAD_MINUTES) ?? 30) * 60000
+export const UNLOAD_RSS_MB = (TEST ? positive(process.env.SWYR_TAB_UNLOAD_RSS_MB) : undefined) ?? 4096
+const UNLOAD_TICK_MS = Math.min(60000, Math.max(250, Math.round(UNLOAD_AFTER_MS / 4)))
+
+/** whether the page holds something a reload would lose: edited form fields, a focused editor, an onbeforeunload handler */
+const UNSAVED_WORK = `(() => {
+  try {
+    if (typeof window.onbeforeunload === 'function') return true
+    const a = document.activeElement
+    if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return true
+    for (const e of document.querySelectorAll('input, textarea, select')) {
+      if (e.tagName === 'SELECT') { if ([...e.options].some((o) => o.selected !== o.defaultSelected)) return true }
+      else if (e.type === 'checkbox' || e.type === 'radio') { if (e.checked !== e.defaultChecked) return true }
+      else if (e.type !== 'hidden' && e.value !== e.defaultValue) return true
+    }
+    return false
+  } catch (err) {
+    return true
+  }
+})()`
+
+interface SavedHistory {
+  entries: NavigationEntry[]
+  index: number
+}
+
 export class TabViews {
   readonly views = new Map<string, WebContentsView>()
   readonly runtime = new Map<string, TabRuntime>()
@@ -27,8 +60,17 @@ export class TabViews {
   private selected: string | null = null
   /** recent automatic reloads per tab after a renderer crash */
   private readonly revived = new Map<string, number[]>()
+  /** when each loaded tab left the screen (tabs on screen have no entry) */
+  private readonly hiddenSince = new Map<string, number>()
+  /** navigation history (with scroll positions and form state) of tabs whose view was unloaded, restored on load */
+  private readonly saved = new Map<string, SavedHistory>()
+  private readonly unloading = new Set<string>()
+  private readonly unloadTimer: NodeJS.Timeout
 
-  constructor(private readonly w: SwyrWindow) {}
+  constructor(private readonly w: SwyrWindow) {
+    this.unloadTimer = setInterval(() => this.unloadIdle(), UNLOAD_TICK_MS)
+    this.unloadTimer.unref()
+  }
 
   get(id: string | null | undefined): WebContentsView | undefined {
     return id ? this.views.get(id) : undefined
@@ -65,7 +107,8 @@ export class TabViews {
     this.runtime.set(item.id, { loading: true, canGoBack: false, canGoForward: false, zoom: 0 })
     this.wire(item.id, view)
     extensionsService()?.tabAdded(view.webContents, this.w.win) // round 2c
-    void view.webContents.loadURL(item.url || 'swyr://newtab').catch(() => undefined)
+    this.load(item, view.webContents)
+    if (!this.attached.includes(item.id)) this.hiddenSince.set(item.id, Date.now())
     this.touch(item.id)
     return view
   }
@@ -87,8 +130,139 @@ export class TabViews {
       zoom: wc.getZoomLevel()
     })
     this.wire(item.id, view)
+    if (!this.attached.includes(item.id)) this.hiddenSince.set(item.id, Date.now())
     this.touch(item.id)
     return view
+  }
+
+  /** an unloaded tab comes back with its history, scroll position and form state; any other tab loads its URL */
+  private load(item: Item, wc: WebContents): void {
+    const url = item.url || 'swyr://newtab'
+    const saved = this.saved.get(item.id)
+    this.saved.delete(item.id)
+    if (saved && saved.entries[saved.index]?.url === url) {
+      wc.navigationHistory.restore({ entries: saved.entries, index: saved.index }).catch(() => {
+        if (!wc.isDestroyed()) void wc.loadURL(url).catch(() => undefined)
+      })
+      return
+    }
+    void wc.loadURL(url).catch(() => undefined)
+  }
+
+  private saveHistory(id: string): void {
+    const wc = this.views.get(id)?.webContents
+    if (!wc || wc.isDestroyed() || wc.isCrashed()) return
+    try {
+      const entries = wc.navigationHistory.getAllEntries()
+      const index = wc.navigationHistory.getActiveIndex()
+      if (entries.length && index >= 0 && index < entries.length) this.saved.set(id, { entries, index })
+    } catch {
+      /* the tab reloads its URL instead */
+    }
+  }
+
+  /**
+   * whether a loaded background tab may be unloaded: never the tab on screen, a pane of any split, a tab playing
+   * media or in picture-in-picture, a pinned tab or favorite, swyr's own pages, or a page that is still loading
+   */
+  private mayUnload(id: string): boolean {
+    const v = this.views.get(id)
+    if (!v || v.webContents.isDestroyed() || this.attached.includes(id) || this.unloading.has(id)) return false
+    if (id === this.w.activeItemId || this.protectedIds().has(id) || this.w.media.pip.has(id)) return false
+    const s = this.w.core.store.state
+    const item = s.items.find((i) => i.id === id)
+    if (!item || item.section !== 'today') return false
+    if (s.items.some((i) => i.panes?.itemIds.includes(id))) return false
+    const wc = v.webContents
+    if (wc.isLoading() || isInternalUrl(wc.getURL()) || isInternalUrl(item.url || '')) return false
+    return true
+  }
+
+  /** unload tabs out of sight for UNLOAD_AFTER_MS, and the oldest one while the app is over UNLOAD_RSS_MB */
+  private unloadIdle(): void {
+    if (this.w.closed || appQuitting()) return
+    const now = Date.now()
+    const candidates = [...this.hiddenSince.entries()]
+      .filter(([id]) => this.mayUnload(id))
+      .sort((a, b) => a[1] - b[1])
+      .map(([id]) => id)
+    if (!candidates.length) return
+    const idle = candidates.filter((id) => now - (this.hiddenSince.get(id) ?? now) >= UNLOAD_AFTER_MS)
+    for (const id of idle) void this.unload(id)
+    const rest = candidates.filter((id) => !idle.includes(id))
+    if (rest.length) {
+      const mb = app.getAppMetrics().reduce((a, m) => a + m.memory.workingSetSize, 0) / 1024
+      if (mb > UNLOAD_RSS_MB) void this.unload(rest[0])
+    }
+  }
+
+  /**
+   * unload a background tab: its view goes, its sidebar row, title, favicon, URL and history stay, and it loads
+   * again in place when it is selected. A page with unsaved work, or whose beforeunload handler objects, stays.
+   */
+  async unload(id: string): Promise<boolean> {
+    const v = this.views.get(id)
+    if (!v || !this.mayUnload(id)) return false
+    const wc = v.webContents
+    this.unloading.add(id)
+    try {
+      const unsaved = await Promise.race([
+        wc.executeJavaScript(UNSAVED_WORK).catch(() => true),
+        new Promise((r) => setTimeout(() => r(true), 2000))
+      ])
+      this.unloading.delete(id)
+      if (unsaved !== false || this.views.get(id) !== v || !this.mayUnload(id)) {
+        // try again after another full period out of sight
+        if (this.hiddenSince.has(id)) this.hiddenSince.set(id, Date.now())
+        return false
+      }
+      this.unloading.add(id)
+      this.saveHistory(id)
+      const closed = await new Promise<boolean>((resolve) => {
+        const done = (ok: boolean): void => {
+          clearTimeout(timer)
+          wc.off('will-prevent-unload', veto)
+          resolve(ok)
+        }
+        // not calling preventDefault keeps the page: its beforeunload handler asked to stay
+        const veto = (): void => done(false)
+        wc.once('will-prevent-unload', veto)
+        wc.once('destroyed', () => done(true))
+        const timer = setTimeout(() => done(wc.isDestroyed()), 3000)
+        wc.close({ waitForBeforeUnload: true })
+      })
+      if (!closed) {
+        this.saved.delete(id)
+        if (this.hiddenSince.has(id)) this.hiddenSince.set(id, Date.now())
+      }
+      return closed
+    } finally {
+      this.unloading.delete(id)
+    }
+  }
+
+  /** bookkeeping for a view whose contents closed on their own (unloaded): the item stays, its view and runtime go */
+  private forget(id: string, v: WebContentsView): void {
+    if (this.views.get(id) !== v) return
+    const wasAttached = this.attached.includes(id)
+    if (wasAttached) {
+      if (!this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(v)
+      this.attached = this.attached.filter((x) => x !== id)
+    }
+    this.views.delete(id)
+    this.runtime.delete(id)
+    this.revived.delete(id)
+    this.hiddenSince.delete(id)
+    this.mru = this.mru.filter((x) => x !== id)
+    this.w.media.forget(id)
+    extensionsService()?.tabRemoved(v.webContents)
+    // selected again while it was closing: it loads again in place
+    if (wasAttached) {
+      const item = this.w.core.store.state.items.find((i) => i.id === id)
+      if (item) this.ensure(item)
+      this.w.layout()
+    }
+    this.w.core.scheduleBroadcast()
   }
 
   /** ids that must stay loaded besides the attached ones (panes being shown, playing media) */
@@ -108,13 +282,17 @@ export class TabViews {
     while (this.mru.length > WARM_LIMIT) {
       const victim = [...this.mru].reverse().find((x) => !this.attached.includes(x) && !keep.has(x))
       if (!victim) break
-      this.destroy(victim)
+      this.destroy(victim, true)
     }
   }
 
   private wire(id: string, view: WebContentsView): void {
     const wc = view.webContents
     const core = this.w.core
+    // contents that closed while the view is still this tab's (unloaded): the view goes, the tab stays
+    wc.once('destroyed', () => {
+      if (!appQuitting() && !this.w.closed) this.forget(id, view)
+    })
     const item = (): Item | undefined => core.store.state.items.find((i) => i.id === id)
     const rt = (): TabRuntime | undefined => this.runtime.get(id)
     const syncNav = (): void => {
@@ -224,6 +402,7 @@ export class TabViews {
         const v = this.views.get(id)
         if (v) content.removeChildView(v)
         hidden.push(id)
+        this.hiddenSince.set(id, Date.now())
       }
     }
     const shown = ids.filter((id) => !this.attached.includes(id) && this.views.has(id))
@@ -236,6 +415,7 @@ export class TabViews {
         this.reviveIfCrashed(id)
       }
       v.setBounds(rects[i])
+      this.hiddenSince.delete(id)
       next.push(id)
     })
     this.attached = next
@@ -250,7 +430,10 @@ export class TabViews {
     if (hidden.length || shown.length) this.w.media.onVisibility(hidden, shown)
   }
 
-  destroy(id: string): void {
+  /** close a tab's view; keepHistory (warm cache eviction) lets it come back with its history when selected */
+  destroy(id: string, keepHistory = false): void {
+    if (keepHistory) this.saveHistory(id)
+    else this.saved.delete(id)
     const v = this.views.get(id)
     if (!v) return
     if (this.attached.includes(id)) {
@@ -260,6 +443,7 @@ export class TabViews {
     this.views.delete(id)
     this.runtime.delete(id)
     this.revived.delete(id)
+    this.hiddenSince.delete(id)
     this.mru = this.mru.filter((x) => x !== id)
     this.w.media.forget(id)
     extensionsService()?.tabRemoved(v.webContents) // round 2c
@@ -269,12 +453,15 @@ export class TabViews {
 
   /** close every view without touching the (already destroyed) window */
   releaseAll(): void {
+    clearInterval(this.unloadTimer)
     for (const [, v] of this.views) {
       extensionsService()?.tabRemoved(v.webContents) // round 2c
       if (!v.webContents.isDestroyed()) v.webContents.close()
     }
     this.views.clear()
     this.runtime.clear()
+    this.hiddenSince.clear()
+    this.saved.clear()
     this.mru = []
     this.attached = []
   }

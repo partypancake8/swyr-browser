@@ -201,6 +201,112 @@ await check('tab renderer crash leaves the window usable', async () => {
   }
 })
 
+// (h, i) background tab unloading, with the unload time shortened to 3 s: an unloaded tab comes back in place, and
+// tabs that must stay (playing audio, pinned) stay loaded
+{
+  // one second of a quiet tone, so a page can play audio without the network
+  const rate = 8000
+  const pcm = Buffer.alloc(rate * 2)
+  for (let i = 0; i < rate; i++) pcm.writeInt16LE(Math.round(Math.sin((i / rate) * 2 * Math.PI * 440) * 3000), i * 2)
+  const wavHeader = Buffer.alloc(44)
+  wavHeader.write('RIFF', 0)
+  wavHeader.writeUInt32LE(36 + pcm.length, 4)
+  wavHeader.write('WAVEfmt ', 8)
+  wavHeader.writeUInt32LE(16, 16)
+  wavHeader.writeUInt16LE(1, 20)
+  wavHeader.writeUInt16LE(1, 22)
+  wavHeader.writeUInt32LE(rate, 24)
+  wavHeader.writeUInt32LE(rate * 2, 28)
+  wavHeader.writeUInt16LE(2, 32)
+  wavHeader.writeUInt16LE(16, 34)
+  wavHeader.write('data', 36)
+  wavHeader.writeUInt32LE(pcm.length, 40)
+  const wav = Buffer.concat([wavHeader, pcm])
+  const srv = http.createServer((req, res) => {
+    const n = (req.url || '/').slice(1)
+    if (n === 'tone.wav') {
+      res.writeHead(200, { 'content-type': 'audio/wav' })
+      return res.end(wav)
+    }
+    res.writeHead(200, { 'content-type': 'text/html' })
+    const audio = n.startsWith('audio') ? '<audio id="a" src="/tone.wav" loop></audio>' : ''
+    res.end(`<!doctype html><title>Page ${n}</title><h1>Page ${n}</h1>${audio}<div style="height:6000px"></div>`)
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  const U = (n) => `http://127.0.0.1:${srv.address().port}/${n}`
+  // the app's own warm cache size, so only the unload timer (not the small test cache) takes tabs away here
+  const warm = process.env.SWYR_WARM_TABS
+  process.env.SWYR_TAB_UNLOAD_MS = '3000'
+  process.env.SWYR_WARM_TABS = '8'
+  const t = await launch({ userData: tempProfile('rel-unload') })
+  delete process.env.SWYR_TAB_UNLOAD_MS
+  if (warm === undefined) delete process.env.SWYR_WARM_TABS
+  else process.env.SWYR_WARM_TABS = warm
+  const byUrl = (s, n) => s.items.find((i) => (i.url || '').endsWith('/' + n))
+  const runJs = (itemId, js) => t.dispatch('page.runJs', { itemId, js })
+  try {
+    await t.waitFor((s) => s.windows?.length === 1, 'first window')
+    await check('unloaded background tab comes back with its URL, history and scroll position', async () => {
+      await t.dispatch('tab.new', { url: U('first') })
+      let s = await t.waitFor((s) => byUrl(s, 'first')?.title === 'Page first', 'first page')
+      const id = byUrl(s, 'first').id
+      await runJs(id, `location.href = ${JSON.stringify(U('second'))}`)
+      await t.waitFor((s) => s.items.find((i) => i.id === id)?.title === 'Page second', 'second page')
+      await t.waitIdle()
+      await runJs(id, 'window.scrollTo(0, 1500), window.scrollY')
+      await sleep(1500)
+      await t.dispatch('tab.new', { url: U('other') })
+      await t.waitFor((s) => s.windows[0].activeItemId !== id && byUrl(s, 'other')?.title === 'Page other', 'other tab active')
+      s = await t.waitFor((s) => !s.windows[0].loaded.includes(id), 'first tab unloaded', 20000)
+      const row = s.items.find((i) => i.id === id)
+      const kept = row && row.title === 'Page second' && row.url === U('second')
+      await t.dispatch('tab.activate', { id })
+      s = await t.waitFor((s) => s.windows[0].loaded.includes(id) && s.windows[0].tabs[id] && !s.windows[0].tabs[id].loading, 'reloaded', 15000)
+      const url = await runJs(id, 'location.href')
+      let scrollY = 0
+      for (let i = 0; i < 20 && scrollY < 1000; i++) {
+        scrollY = await runJs(id, 'window.scrollY')
+        await sleep(100)
+      }
+      const canGoBack = s.windows[0].tabs[id].canGoBack
+      await t.dispatch('tab.back')
+      let back = ''
+      for (let i = 0; i < 50 && !back.endsWith('/first'); i++) {
+        await sleep(100)
+        back = String(await runJs(id, 'location.href').catch(() => ''))
+      }
+      const pass = kept && url === U('second') && canGoBack && back.endsWith('/first') && scrollY >= 1000
+      return { pass, detail: `row kept while unloaded: ${kept}; reloaded at ${url}; scrollY ${scrollY}; canGoBack ${canGoBack}; back went to ${back}` }
+    })
+    await check('tabs playing audio and pinned tabs are not unloaded', async () => {
+      await t.dispatch('tab.new', { url: U('audio1') })
+      let s = await t.waitFor((s) => byUrl(s, 'audio1')?.title === 'Page audio1', 'audio page')
+      const audioId = byUrl(s, 'audio1').id
+      await runJs(audioId, `document.getElementById('a').play().then(() => true)`)
+      await t.dispatch('tab.new', { url: U('pinme') })
+      s = await t.waitFor((s) => byUrl(s, 'pinme')?.title === 'Page pinme', 'pinned page')
+      const pinId = byUrl(s, 'pinme').id
+      await t.dispatch('tab.pin', { itemId: pinId })
+      await t.dispatch('tab.new', { url: U('plain') })
+      s = await t.waitFor((s) => byUrl(s, 'plain')?.title === 'Page plain', 'plain page')
+      const plainId = byUrl(s, 'plain').id
+      await t.dispatch('tab.new', { url: U('front') })
+      await t.waitFor((s) => byUrl(s, 'front')?.title === 'Page front', 'front page')
+      // the plain background tab unloading shows the unload time has passed for the others too
+      await t.waitFor((s) => !s.windows[0].loaded.includes(plainId), 'plain tab unloaded', 20000)
+      await sleep(4000)
+      s = await t.state()
+      const loaded = s.windows[0].loaded
+      const playing = await runJs(audioId, `!document.getElementById('a').paused`).catch(() => false)
+      const pass = loaded.includes(audioId) && loaded.includes(pinId) && playing === true
+      return { pass, detail: `audio tab loaded ${loaded.includes(audioId)} (playing ${playing}); pinned tab loaded ${loaded.includes(pinId)}; plain tab unloaded` }
+    })
+  } finally {
+    await t.close()
+    srv.close()
+  }
+}
+
 server.close()
 const file = writeJson('reliability-results.json', { checks })
 const failed = checks.filter((c) => !c.pass)
