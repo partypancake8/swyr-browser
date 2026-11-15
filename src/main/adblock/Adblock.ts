@@ -5,6 +5,7 @@ import { net, type Session } from 'electron'
 import { handleEvent } from '../security/IpcGuard'
 import fs from 'node:fs'
 import path from 'node:path'
+import { writeFileAtomic } from '../util/atomicWrite'
 import { createRequire } from 'node:module'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import type { AdblockStats } from '@shared/types'
@@ -93,7 +94,8 @@ export class Adblock {
       const full = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchImpl, {
         path: cachePath,
         read: async (p: string) => new Uint8Array(await fs.promises.readFile(p)),
-        write: async (p: string, buf: Uint8Array) => fs.promises.writeFile(p, buf)
+        // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
+        write: (p: string, buf: Uint8Array) => writeFileAtomic(p, buf)
       })
       this.engine = full
       this.lists = 'full'
@@ -126,7 +128,8 @@ export class Adblock {
         read: async () => {
           throw new Error('refresh')
         },
-        write: async (p: string, buf: Uint8Array) => fs.promises.writeFile(p, buf)
+        // never a half-written list on disk: an interrupted write would be read as the cache at the next launch
+        write: (p: string, buf: Uint8Array) => writeFileAtomic(p, buf)
       })
       this.engine = fresh
       this.host.changed()
