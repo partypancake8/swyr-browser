@@ -1,6 +1,6 @@
 // IPC between renderers and the command registry. Every channel goes through the guard in security/IpcGuard.ts:
 // swyr's UI views (shell, overlay) may run any command except the main-only ones, swyr:// pages in tabs run a
-// short list, and web pages get only the mouse back/forward channel. Payloads are checked before any handler runs.
+// short list, and web pages get only the mouse back/forward channel and the note that they are about to navigate. Payloads are checked before any handler runs.
 import type { Core } from './windows/WindowManager'
 import { PLATFORM_PAGE_COMMANDS } from './commands/platform'
 import { PAGE_3A_COMMANDS } from './commands/pages'
@@ -10,6 +10,7 @@ import { UPDATE_PAGE_COMMANDS } from './updates/Updater'
 import { MAIN_ONLY_COMMANDS, handle, isCommandName, isRecord, on, rendererPayload, setGuardCore, type Sender } from './security/IpcGuard'
 import { isFile, isScriptUrl } from './security/urlPolicy'
 import { historyHas } from './commands/pages'
+import { notePageNavigation, startNavigation } from './dialogs/PageDialogs'
 
 /**
  * swyr://history may reopen or remove a file:// visit that is in history: swyr itself is asking, for a URL it
@@ -69,9 +70,12 @@ export function registerIpc(core: Core): void {
   on('swyr:mouseNav', ['webPage', 'internalPage', 'miniPage'], (sender, dir) => {
     if (dir !== 'back' && dir !== 'forward') return
     const h = sender.wc.navigationHistory
-    if (dir === 'back' && h.canGoBack()) h.goBack()
-    if (dir === 'forward' && h.canGoForward()) h.goForward()
+    if (dir === 'back' && h.canGoBack()) startNavigation(sender.wc, () => h.goBack())
+    if (dir === 'forward' && h.canGoForward()) startNavigation(sender.wc, () => h.goForward())
   })
+  // page preload: the page's main frame is about to navigate by itself (a clicked link, a location change, its own
+  // reload). Only used to ask Leave or Stay when the page then objects to its own navigation; see PageDialogs.
+  on('swyr:navIntent', ['webPage', 'internalPage'], (sender, hint) => notePageNavigation(sender.wc, hint))
   handle('swyr:getState', ['shell', 'overlay', 'internalPage'], (sender) => (sender.w ? sender.w.viewState() : null))
 }
 

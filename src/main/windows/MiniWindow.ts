@@ -12,6 +12,7 @@ import { newId } from '../util/id'
 import type { Core } from './WindowManager'
 import { securePrefs } from '../security/Hardening'
 import { webContentMayOpen } from '../security/urlPolicy'
+import { startNavigation } from '../dialogs/PageDialogs'
 
 export const MINI_SIZE = { width: 560, height: 720 }
 export const MINI_CHROME = 38
@@ -87,9 +88,10 @@ export class MiniWindow {
     this.win.on('resize', () => this.layout())
     this.win.on('focus', () => (core.lastMini = this))
     this.win.on('app-command', (_e, cmd) => {
-      const h = this.page?.webContents.navigationHistory
-      if (cmd === 'browser-backward' && h?.canGoBack()) h.goBack()
-      if (cmd === 'browser-forward' && h?.canGoForward()) h.goForward()
+      const wc = this.page?.webContents
+      const h = wc?.navigationHistory
+      if (wc && cmd === 'browser-backward' && h?.canGoBack()) startNavigation(wc, () => h.goBack())
+      if (wc && cmd === 'browser-forward' && h?.canGoForward()) startNavigation(wc, () => h.goForward())
     })
     this.win.on('closed', () => {
       this.closed = true

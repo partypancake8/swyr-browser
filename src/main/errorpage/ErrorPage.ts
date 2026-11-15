@@ -1,5 +1,6 @@
 // Friendly error page: a tab whose main-frame load fails shows swyr://error?code=&name=&url= in place.
 import type { WebContents } from 'electron'
+import { startNavigation } from '../dialogs/PageDialogs'
 
 export const ERROR_PAGE = 'swyr://error'
 
@@ -43,6 +44,6 @@ export function showErrorPage(wc: WebContents, code: number, name: string, url: 
       /* history cleanup is best effort */
     }
   })
-  void wc.loadURL(target).catch(() => undefined)
+  startNavigation(wc, () => void wc.loadURL(target).catch(() => undefined), false)
   return true
 }

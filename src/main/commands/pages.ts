@@ -24,6 +24,7 @@ import { hostAllowed } from '../adblock/Adblock'
 import { matchRule, normalizePattern, sourceFromPayload } from '../linkrules/LinkRules'
 import { openInMiniWindow } from './mini'
 import { isFile } from '../security/urlPolicy'
+import { startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -355,9 +356,8 @@ export function registerPageCommands(c: Commands): void {
     const want = typeof p.enabled === 'boolean' ? p.enabled : !on
     if (want === on) return on
     if (!want) {
-      readers.delete(wc)
-      setReader(core, wc, false)
-      wc.reload()
+      // the reload ends Reader (see did-navigate above); a page that asks to stay and is kept stays in Reader
+      startNavigation(wc, () => wc.reload())
       return false
     }
     if (!/^(https?|file):/i.test(wc.getURL())) {

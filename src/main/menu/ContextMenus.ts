@@ -5,6 +5,7 @@ import { resolveWithSettings } from '@shared/url'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { webContentMayOpen } from '../security/urlPolicy'
+import { startNavigation } from '../dialogs/PageDialogs'
 
 export class ContextMenus {
   /** test mode only: the last menu that would have been shown (menus never pop up headless) */
@@ -97,9 +98,9 @@ export class ContextMenus {
       )
     }
     t.push(
-      { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
-      { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
-      { label: 'Reload', click: () => wc.reload() },
+      { label: 'Back', enabled: wc.navigationHistory.canGoBack(), click: () => startNavigation(wc, () => wc.navigationHistory.goBack()) },
+      { label: 'Forward', enabled: wc.navigationHistory.canGoForward(), click: () => startNavigation(wc, () => wc.navigationHistory.goForward()) },
+      { label: 'Reload', click: () => startNavigation(wc, () => wc.reload()) },
       sep,
       { label: 'Inspect', click: () => wc.inspectElement(params.x, params.y) }
     )

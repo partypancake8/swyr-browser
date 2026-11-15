@@ -8,6 +8,7 @@ import type { Commands } from './Commands'
 import type { Core } from '../windows/WindowManager'
 import { handle, isCommandName, rendererPayload } from '../security/IpcGuard'
 import { isScriptUrl, refusedInput } from '../security/urlPolicy'
+import { startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -112,7 +113,7 @@ export function registerMiniCommands(c: Commands, core: Core): void {
     if (!m || !wc || !input) return false
     const url = resolveWithSettings(input, k.store.state.settings).url
     if (isScriptUrl(url) || refusedInput(url, true) || /^\s*swyr:/i.test(url)) return false
-    void wc.loadURL(url).catch(() => undefined)
+    startNavigation(wc, () => void wc.loadURL(url).catch(() => undefined))
     return true
   })
 
@@ -122,9 +123,9 @@ export function registerMiniCommands(c: Commands, core: Core): void {
     fn(wc)
     return true
   }
-  c.register('mini.back', nav((wc) => wc.navigationHistory.canGoBack() && wc.navigationHistory.goBack()))
-  c.register('mini.forward', nav((wc) => wc.navigationHistory.canGoForward() && wc.navigationHistory.goForward()))
-  c.register('mini.reload', nav((wc) => wc.reload()))
+  c.register('mini.back', nav((wc) => wc.navigationHistory.canGoBack() && startNavigation(wc, () => wc.navigationHistory.goBack())))
+  c.register('mini.forward', nav((wc) => wc.navigationHistory.canGoForward() && startNavigation(wc, () => wc.navigationHistory.goForward())))
+  c.register('mini.reload', nav((wc) => startNavigation(wc, () => wc.reload())))
   c.register('mini.stop', nav((wc) => wc.stop()))
 
   c.register('mini.focusUrl', ({ core: k }, p) => {

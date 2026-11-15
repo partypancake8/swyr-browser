@@ -5,10 +5,23 @@
 // navigation swyr started (typed URLs, Back, Reload), tabs closed without asking, and sites behind a password
 // could never be signed in to.
 //
+// The rule for a page that asks to stay: it stays unless the person said Leave for exactly that unload. For
+// Electron, preventDefault on will-prevent-unload means "unload anyway", and this file calls it in one place only,
+// when a Leave answer is waiting to be used. Who started the unload decides whether there is a question at all:
+//   - swyr started it (every Back, Forward, Reload and load swyr starts goes through startNavigation, every tab
+//     close through closeAsking): Leave or Stay is asked, and Leave runs the same thing again.
+//   - the page started it (a clicked link, a location change, its own reload): Electron reports the objection
+//     before any navigation event (will-navigate never comes for a navigation the page held back; measured on
+//     Electron 45), so the page preload says where the page is about to go, just before its beforeunload runs.
+//     Leave or Stay is asked, and Leave has the page start that navigation again, in the page, so it is the same
+//     navigation (same referrer, same policy checks). A form being posted cannot be sent again faithfully, and
+//     a history move started by script is not announced: both count as unknown.
+//   - unknown (anything else): the page stays and nothing is asked, as if swyr had no say at all.
+//
 // Sign-in is asked only for the page a tab is going to (a main-frame navigation): images, scripts, fetches and
 // frames that answer 401 just fail, as they would for a page nobody is looking at. The dialog belongs to its tab:
-// it waits for a background tab to be selected and never switches tabs. A Cancel is remembered for that tab, site
-// and realm until the person navigates the tab again, so a page cannot ask over and over.
+// it waits for a background tab to be selected and never switches tabs. A Cancel is remembered for that tab and
+// site (whatever realm the server names) until the person navigates the tab again, so nothing can ask over and over.
 import { app, type WebContents } from 'electron'
 import type { DialogOverlay } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
@@ -49,14 +62,53 @@ const APPROVAL_MS = 3000
 const quietCloses = new WeakMap<WebContents, () => void>()
 /** the main-frame navigation each tab has under way (the only request that may ask to sign in) */
 const mainNavigation = new WeakMap<WebContents, string>()
-/** sign-ins the person cancelled, per tab: "proxy|host|realm" and when; forgotten when the person navigates the tab */
+/** sign-ins the person cancelled, per tab: "proxy|host" and when; forgotten when the person navigates the tab */
 const cancelledAuth = new WeakMap<WebContents, { at: number; keys: Set<string> }>()
 /** a sign-in dialog being taken off screen because its tab is no longer selected (it is not an answer) */
 let parking: Prompt | null = null
-/** the navigation or close swyr last started in a contents, to run again after Leave */
-const pending = new WeakMap<WebContents, { at: number; run: () => void }>()
-/** a link or form the page itself started (renderer navigations do not pass through swyr's commands) */
-const lastWillNavigate = new WeakMap<WebContents, { at: number; url: string }>()
+/** where a page said it is about to go, by itself */
+interface PageNavigation {
+  type: 'push' | 'replace' | 'reload'
+  url: string
+}
+/**
+ * the one navigation or close under way in a contents that has not started yet (its beforeunload may still object):
+ * what swyr started, or what the page announced. A newer one replaces it; it is taken when the page objects, and
+ * dropped when a navigation starts, when the page calls its own navigation off, or when it is too old to be the
+ * cause of an objection arriving now. It is never kept for a later navigation.
+ */
+type Intent = { at: number } & ({ by: 'swyr'; run: () => void } | { by: 'page'; nav: PageNavigation })
+const intents = new WeakMap<WebContents, Intent>()
+/** how long after it began a navigation can still be what a page objects to (a page's handlers run at once) */
+const SWYR_INTENT_MS = 10000
+const PAGE_INTENT_MS = 3000
+
+function takeIntent(wc: WebContents): Intent | null {
+  const intent = intents.get(wc)
+  intents.delete(wc)
+  if (!intent) return null
+  return Date.now() - intent.at <= (intent.by === 'swyr' ? SWYR_INTENT_MS : PAGE_INTENT_MS) ? intent : null
+}
+
+/**
+ * the page preload reports that the page's main frame is about to navigate by itself (null: a navigation that
+ * cannot be started again, or one the page called off). Whatever it says, it replaces what was noted before: the
+ * page's own navigation is the newest thing that can make it unload.
+ */
+export function notePageNavigation(wc: WebContents, hint: unknown): void {
+  intents.delete(wc)
+  if (!hint || typeof hint !== 'object') return
+  const { type, url } = hint as { type?: unknown; url?: unknown }
+  if (type !== 'push' && type !== 'replace' && type !== 'reload') return
+  if (typeof url !== 'string' || !url || url.length > 8192) return
+  intents.set(wc, { by: 'page', at: Date.now(), nav: { type, url } })
+}
+
+/** Leave, for a navigation the page started: the page starts it again itself, so it is checked like the first time */
+function replayPageNavigation(wc: WebContents, nav: PageNavigation): void {
+  const js = nav.type === 'reload' ? 'location.reload()' : `location.${nav.type === 'replace' ? 'replace' : 'assign'}(${JSON.stringify(nav.url)})`
+  void wc.executeJavaScript(js).catch(() => undefined)
+}
 const watched = new WeakSet<WebContents>()
 let coreRef: Core | null = null
 
@@ -173,7 +225,7 @@ function settle(w: SwyrWindow, p: Prompt, answer: { leave?: boolean; username?: 
     if (!ok && answer.cancelled && !p.wc.isDestroyed()) {
       const c = cancelledAuth.get(p.wc) ?? { at: 0, keys: new Set<string>() }
       c.at = Date.now()
-      c.keys.add(authKey(p.proxy, p.host, p.realm))
+      c.keys.add(authKey(p.proxy, p.host))
       cancelledAuth.set(p.wc, c)
     }
     for (const cb of p.callbacks.splice(0)) {
@@ -189,7 +241,8 @@ function settle(w: SwyrWindow, p: Prompt, answer: { leave?: boolean; username?: 
 }
 
 const sansHash = (url: string): string => url.split('#')[0]
-const authKey = (proxy: boolean, host: string, realm: string): string => `${proxy ? 'proxy' : 'site'}|${host}|${realm}`
+/** a Cancel covers the whole site, whatever realm it names next: a server could change the realm to ask again */
+const authKey = (proxy: boolean, host: string): string => `${proxy ? 'proxy' : 'site'}|${host}`
 
 /** the person navigated the tab (address field, Back, Reload, a link they clicked): cancelled sign-ins may be asked again */
 function personNavigated(wc: WebContents): void {
@@ -218,11 +271,16 @@ function watch(wc: WebContents): void {
   })
 }
 
-/** run a navigation swyr starts in a tab, remembering it so it can run again if the page asks to stay first */
-export function startNavigation(wc: WebContents, run: () => void): void {
-  pending.set(wc, { at: Date.now(), run })
+/**
+ * the one door for navigations swyr starts in a page: Back, Forward, Reload and every load, in tabs, Mini Windows
+ * and previews alike. The navigation is remembered until it starts, so that a page that asks to stay first gets
+ * the Leave dialog and Leave can run it again. byPerson false: swyr started it by itself (an error page, a reload
+ * after a crash or a style change), which does not make a cancelled sign-in ask again.
+ */
+export function startNavigation(wc: WebContents, run: () => void, byPerson = true): void {
+  intents.set(wc, { by: 'swyr', at: Date.now(), run })
   quietCloses.delete(wc)
-  personNavigated(wc)
+  if (byPerson) personNavigated(wc)
   run()
 }
 
@@ -276,7 +334,8 @@ export function closeAsking(wc: WebContents | undefined, proceed: () => unknown)
     const onDestroyed = (): void => finish('closed')
     // a page that never answers (hung, busy) does not keep its tab open
     const timer = setTimeout(() => finish(asking(wc) ? 'asking' : 'closed'), CLOSE_WAIT_MS)
-    pending.set(wc, {
+    intents.set(wc, {
+      by: 'swyr',
       at: Date.now(),
       run: () => {
         if (done) proceed()
@@ -305,24 +364,17 @@ function onWillPreventUnload(e: Electron.Event, wc: WebContents): void {
     quiet()
     return
   }
-  // the person already answered Leave for this navigation or close
+  // the person already answered Leave for exactly this navigation or close: the only way a page that asks to
+  // stay is unloaded. Every other path below leaves the event alone, which keeps the page.
   if (revoke(wc)) {
     e.preventDefault()
     return
   }
+  const intent = takeIntent(wc)
   const w = windowOf(wc)
-  const now = Date.now()
-  const swyrStarted = pending.get(wc)
-  const fromPage = lastWillNavigate.get(wc)
-  let proceed: (() => void) | null = null
-  if (swyrStarted && now - swyrStarted.at < 10000) proceed = swyrStarted.run
-  else if (fromPage && now - fromPage.at < 10000) proceed = () => void wc.loadURL(fromPage.url).catch(() => undefined)
-  // nobody to ask (a Mini Window, a preview, a page closing with its window) or nothing to run again: let it go
-  if (!w || w.closed || !proceed) {
-    e.preventDefault()
-    return
-  }
-  pending.delete(wc)
+  // nobody to ask (a Mini Window, a preview), or no telling what wants the page gone: the page stays
+  if (!intent || !w || w.closed) return
+  const proceed = intent.by === 'swyr' ? intent.run : () => replayPageNavigation(wc, intent.nav)
   const existing = queues.get(w)?.find((p): p is LeavePrompt => p.kind === 'leave' && p.wc === wc)
   if (existing) existing.proceed = proceed
   else enqueue(w, { kind: 'leave', id: newId('leave'), wc, proceed })
@@ -377,7 +429,6 @@ export function installPageDialogs(core: Core): void {
     wc.on('will-prevent-unload', (e) => onWillPreventUnload(e, wc))
     wc.on('will-navigate', (e) => {
       if (!e.isMainFrame) return
-      lastWillNavigate.set(wc, { at: Date.now(), url: e.url })
       quietCloses.delete(wc)
       // a link the person clicked since the last Cancel (a page reloading itself is not the person)
       const cancelled = cancelledAuth.get(wc)
@@ -387,7 +438,13 @@ export function installPageDialogs(core: Core): void {
     wc.on('did-start-navigation', (details) => {
       if (!details.isMainFrame || details.isSameDocument) return
       revoke(wc)
+      // the navigation that was about to happen has started: nothing is left that a page could object to
+      intents.delete(wc)
       mainNavigation.set(wc, sansHash(details.url))
+    })
+    // a navigation the page announced and then kept inside the document
+    wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => {
+      if (isMainFrame && intents.get(wc)?.by === 'page') intents.delete(wc)
     })
     wc.on('did-redirect-navigation', (details) => {
       if (details.isMainFrame) mainNavigation.set(wc, sansHash(details.url))
@@ -400,14 +457,14 @@ export function installPageDialogs(core: Core): void {
     const w = wc && !wc.isDestroyed() ? windowOf(wc) : undefined
     // requests with no tab behind them (service workers, Mini Windows, previews) are cancelled as before
     if (!wc || !w || w.closed) return
-    // only the page the tab is going to may ask: sub-resources and frames get the server's 401 and no dialog
-    const mainFrame = (details as { isMainFrame?: boolean }).isMainFrame
-    if (!details.isRequestForNavigation || mainFrame === false || mainNavigation.get(wc) !== sansHash(details.url)) return
+    // only the page the tab is going to may ask: a request that is a navigation, to the URL the tab's main frame is
+    // navigating to right now. Sub-resources and frames get the server's 401 and no dialog.
+    if (!details.isRequestForNavigation || mainNavigation.get(wc) !== sansHash(details.url)) return
     const host = authInfo.port && !/:\d+$/.test(authInfo.host) ? `${authInfo.host}:${authInfo.port}` : authInfo.host
     const realm = String(authInfo.realm ?? '').slice(0, 200)
     const proxy = authInfo.isProxy === true
     // cancelled before for this tab, and the person has not navigated it since: the request fails without asking
-    if (cancelledAuth.get(wc)?.keys.has(authKey(proxy, host, realm))) return
+    if (cancelledAuth.get(wc)?.keys.has(authKey(proxy, host))) return
     event.preventDefault()
     const same = queues.get(w)?.find((p): p is AuthPrompt => p.kind === 'auth' && p.wc === wc && p.host === host && p.realm === realm && p.proxy === proxy)
     if (same) {

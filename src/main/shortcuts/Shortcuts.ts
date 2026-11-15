@@ -75,10 +75,10 @@ export class Shortcuts {
   paused = false
 
   constructor(private readonly core: Core) {
-    this.reload()
+    this.reloadBindings()
   }
 
-  reload(): void {
+  reloadBindings(): void {
     this.bindings = resolveBindings(this.core.store.state.settings.shortcuts)
     this.raw = this.bindings
       .filter((b) => b.scope !== 'mini' && b.accelerator)
@@ -87,7 +87,7 @@ export class Shortcuts {
 
   /** after a change: rebuild the key table and the menu bar now, not on the next broadcast */
   private applied(): void {
-    this.reload()
+    this.reloadBindings()
     this.core.menu.refresh()
   }
 

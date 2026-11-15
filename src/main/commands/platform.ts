@@ -34,6 +34,7 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { exportDocuments } from './documents' // round 3b
 import { updateRuntime } from '../updates/Updater' // round 7
 import { cleanUrl, externalOpenKind } from '../security/urlPolicy'
+import { startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 
@@ -225,7 +226,7 @@ export function initPlatform(core: Core): void {
       if (!view) throw new Error('tab not created')
       if (external && url) {
         if (item) core.store.update(() => (item.url = url))
-        void view.webContents.loadURL(url).catch(() => undefined)
+        startNavigation(view.webContents, () => void view.webContents.loadURL(url).catch(() => undefined))
       }
       return [view.webContents, w.win]
     },
@@ -453,7 +454,7 @@ export function registerPlatformCommands(c: Commands): void {
         st[key] = v
       }
     })
-    core.shortcuts.reload()
+    core.shortcuts.reloadBindings()
     if ('sidebarWidth' in p) for (const w of core.windows) w.layout()
     return core.store.state.settings
   })
@@ -463,7 +464,7 @@ export function registerPlatformCommands(c: Commands): void {
       const keep = { extensions: s.settings.extensions, linkRules: s.settings.linkRules, sidebarVisible: s.settings.sidebarVisible }
       s.settings = { ...defaultSettings(), adblockAllow: [], ...keep }
     })
-    core.shortcuts.reload()
+    core.shortcuts.reloadBindings()
     for (const w of core.windows) w.layout()
     return core.store.state.settings
   })
@@ -823,7 +824,7 @@ export function registerPlatformCommands(c: Commands): void {
         clearTimeout(timer)
         if (!wc.isDestroyed()) wc.off('before-input-event', onInput)
         if (accel) core.store.update((s) => (s.settings.shortcuts = { ...s.settings.shortcuts, [id]: accel }))
-        core.shortcuts.reload()
+        core.shortcuts.reloadBindings()
         resolve(accel)
       }
       const onInput = (e: Electron.Event, input: Electron.Input): void => {
@@ -847,7 +848,7 @@ export function registerPlatformCommands(c: Commands): void {
         s.settings.shortcuts = next
       }
     })
-    core.shortcuts.reload()
+    core.shortcuts.reloadBindings()
     return true
   })
 }

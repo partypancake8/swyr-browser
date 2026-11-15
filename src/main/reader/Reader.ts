@@ -118,7 +118,7 @@ function readerScript(): string {
   const themeBtn = mk('', '', () => { root.setAttribute('data-theme', darkNow() ? 'light' : 'dark'); themeBtn.textContent = darkNow() ? 'Light' : 'Dark' }, 'Light or dark')
   themeBtn.textContent = darkNow() ? 'Light' : 'Dark'
   bar.append(
-    mk('Exit reader', 'exit', () => location.reload(), 'Back to the original page'),
+    mk('Exit reader', 'exit', () => history.go(0), 'Back to the original page'),
     name, spacer,
     mk('A\\u2212', '', () => setSize(size - 2), 'Smaller text'),
     mk('A+', '', () => setSize(size + 2), 'Larger text'),

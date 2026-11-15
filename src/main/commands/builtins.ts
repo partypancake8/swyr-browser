@@ -311,7 +311,7 @@ export function registerBuiltins(c: Commands): void {
     core.store.update((s) => {
       for (const key of allowed) if (key in p) (s.settings as unknown as Record<string, unknown>)[key] = p[key]
     })
-    core.shortcuts.reload()
+    core.shortcuts.reloadBindings()
     return core.store.state.settings
   })
 
