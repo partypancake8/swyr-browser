@@ -80,6 +80,29 @@ const pages = {
   '/form': html('Form', '<form method="post" action="/posted"><input name="q" id="q" value="hello"><button id="go" style="width:200px;height:60px">send</button></form>'),
   '/mailto': html('Mailto', '<a id="m" href="mailto:someone@example.com?subject=hi" style="display:block;width:300px;height:60px">mail</a>'),
   '/crash': html('Crash me'),
+  // a page that asks to stay, and can stop asking (window.__disarm) while the Leave dialog is up
+  '/leaveonce': html(
+    'Leave once',
+    '<input id="f" value="draft">',
+    '<script>const stay = (e) => { e.preventDefault(); e.returnValue = "" }; addEventListener("beforeunload", stay); window.__disarm = () => removeEventListener("beforeunload", stay)</script>'
+  ),
+  // one click, three requests for a window: on mouse down, again a moment later (by then the mouse is up), and on click
+  '/twopop': html(
+    'Two popups',
+    '<button id="b" style="width:200px;height:60px" onmousedown="window.open(\'/p/PopMouseDown\'); setTimeout(() => window.open(\'/p/PopMouseLater\'), 400)" onclick="window.open(\'/p/PopMouseClick\')">two</button>'
+  ),
+  // every key asks for a window when it goes down and again when its character arrives
+  '/keypop': html(
+    'Key popups',
+    '<p>press a key</p>',
+    `<script>window.__keys = []
+      addEventListener('keydown', (e) => { window.__keys.push(e.key); window.open('/p/Key-' + e.key + '-down') })
+      addEventListener('keypress', (e) => window.open('/p/Key-' + e.key + '-press'))</script>`
+  ),
+  // inside a frame: a pad to click, and a button that opens a window of the frame's own
+  '/frame-clicked': html('Clicked frame', '<button id="own" style="display:block;width:300px;height:60px" onclick="window.open(\'/p/IframeOwn\')">own</button>', '<style>body{margin:0}h1{margin:0;height:60px;font-size:20px}</style>'),
+  // inside another frame: asks for windows when told to, with and without a referrer; nobody ever clicks in it
+  '/frame-sneak': html('Sneak frame', '', `<script>addEventListener('message', () => { window.open('/p/IframeSneak'); window.open('/p/IframeSneakHidden', '_blank', 'noreferrer') })</script>`),
   '/autopopup': html('Auto popup', '', '<script>for (let i = 0; i < 5; i++) window.open("/p/AutoPopup" + i)</script>'),
   '/alertloop': html('Alert loop', '<button id="go" style="width:200px;height:60px" onclick="for (let i = 0; i < 30; i++) alert(\'again \' + i); document.title = \'loop done\'">go</button>'),
   '/prompt': html('Prompt', '<button id="go" style="width:200px;height:60px" onclick="try { document.title = \'prompt:\' + prompt(\'Your name?\', \'\') } catch (e) { document.title = \'prompt threw: \' + e.message }">ask</button>'),
@@ -102,9 +125,11 @@ function linkPage(u) {
 }
 
 export async function startServers() {
-  const state = { authAsked: 0, posts: 0, tlsRequests: 0 }
+  const state = { authAsked: 0, posts: 0, tlsRequests: 0, denied: {} }
+  let port = 0
+  let port2 = 0
   // a large header limit: the long-URL check sends a 60,000 character request line
-  const server = http.createServer({ maxHeaderSize: 256 * 1024 }, (req, res) => {
+  const handler = (req, res) => {
     const u = new URL(req.url, 'http://x')
     const p = u.pathname
     const send = (code, body, type = 'text/html', extra = {}) => {
@@ -135,6 +160,24 @@ export async function startServers() {
       if (ok) return send(200, html('Signed in', '<p>welcome alice</p>'))
       return send(401, html('Not signed in', '<p>server 401 page</p>'), 'text/html', { 'www-authenticate': 'Basic realm="behaviour"' })
     }
+    if (p === '/deny401') {
+      // never lets anyone in: 401 for a realm of the caller's choosing; reload=1: the 401 page reloads itself three times
+      const realm = (u.searchParams.get('realm') || 'denied').replace(/[^\w-]/g, '')
+      state.denied[realm] = (state.denied[realm] ?? 0) + 1
+      const again = u.searchParams.get('reload')
+        ? `<script>const n = Number(sessionStorage.getItem('again') || 0); if (n < 3) { sessionStorage.setItem('again', n + 1); setTimeout(() => location.reload(), 300) } else document.title = 'gave up'</script>`
+        : ''
+      return send(401, html('Denied ' + realm, '<p>server 401 page</p>' + again), 'text/html', { 'www-authenticate': `Basic realm="${realm}"` })
+    }
+    if (p === '/subauth') {
+      // a page whose image, fetch and cross-origin frame all answer 401
+      return send(200, html('Sub auth', `<img src="/deny401?realm=img"><iframe src="http://localhost:${port}/deny401?realm=frame"></iframe>`, `<script>fetch('/deny401?realm=fetch').then((r) => (document.title = 'fetch:' + r.status), () => (document.title = 'fetch failed'))</script>`))
+    }
+    if (p === '/frames') {
+      // two cross-origin frames: #x on another port of this host (same process, so test clicks reach it), #y on another site
+      const frame = (id, src) => `<iframe id="${id}" src="${src}" style="display:block;width:320px;height:130px;border:0"></iframe>`
+      return send(200, html('Frames', frame('x', `http://127.0.0.1:${port2}/frame-clicked`) + frame('y', `http://localhost:${port}/frame-sneak`), `<script>window.__go = () => document.getElementById('y').contentWindow.postMessage('go', '*')</script>`))
+    }
     if (p === '/status/404') return send(404, html('Server 404', '<p>custom not found body</p>'))
     if (p === '/status/500') return send(500, html('Server 500', '<p>custom error body</p>'))
     if (p === '/r301') return send(301, '', 'text/html', { location: '/p/R301Done' })
@@ -158,9 +201,14 @@ export async function startServers() {
     }
     const body = pages[p]
     send(body ? 200 : 404, body ?? 'no')
-  })
+  }
+  const server = http.createServer({ maxHeaderSize: 256 * 1024 }, handler)
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
-  const port = server.address().port
+  port = server.address().port
+  // the same pages on a second port: another origin on the same site
+  const server2 = http.createServer(handler)
+  await new Promise((r) => server2.listen(0, '127.0.0.1', r))
+  port2 = server2.address().port
 
   // a self-signed certificate made for this run only
   let tlsServer = null
@@ -207,9 +255,12 @@ export async function startServers() {
     refusedPort,
     A: (p) => `http://127.0.0.1:${port}${p}`,
     B: (p) => `http://localhost:${port}${p}`,
+    C: (p) => `http://127.0.0.1:${port2}${p}`,
     close() {
       server.closeAllConnections?.()
       server.close()
+      server2.closeAllConnections?.()
+      server2.close()
       tlsServer?.close()
       if (flakyServer.listening) flakyServer.close()
     }

@@ -209,7 +209,7 @@ try {
 
   let tabs
   await check('tabs', 'tab switching: Cmd+Alt+Down/Up and Cmd+N move between tabs', async () => {
-    await open(A('/p/Two'))
+    await open(A('/p/PopMouse'))
     await open(A('/p/Three'))
     s = await t.state()
     const today = s.items.filter((i) => i.section === 'today' && i.spaceId === home && !i.parentId).sort((a, b) => a.order - b.order)
@@ -627,6 +627,88 @@ try {
     assert.ok((await tabEval('document.body.innerText')).includes('server 401 page'))
   })
 
+  await check('dialogs', 'leave dialog: a Leave answer is used once and never lets a later page go without asking', async () => {
+    await open(A('/leaveonce'))
+    await clickPage('#f')
+    await send('page', typeText('x'))
+    await sleep(300)
+    await typeIntoBar(A('/leaveonce?second'))
+    await t.waitFor(dialogOn('leavePage'), 'the leave dialog', 6000)
+    // the page stops asking while the dialog is up, so going on runs no beforeunload that could use the answer up
+    assert.equal(await tabEval('window.__disarm(); true'), true)
+    await sleep(300)
+    await clickOverlayButton('Leave')
+    await t.waitFor(loadedActive('/leaveonce?second'), 'the typed URL loaded', 6000)
+    await sleep(500)
+    // the next page asks to stay too: the earlier Leave must not answer for it
+    await clickPage('#f')
+    await send('page', typeText('y'))
+    await sleep(300)
+    await typeIntoBar(A('/p/AfterLeaveOnce'))
+    await t.waitFor(dialogOn('leavePage'), 'the next page is asked about too', 6000)
+    await sleep(300)
+    await clickOverlayButton('Stay')
+    await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
+    await sleep(400)
+    assert.ok((await activeUrl()).endsWith('/leaveonce?second'), 'still on the second page')
+    assert.equal(await tabEval(`document.getElementById('f').value`), 'drafty', 'its text is still there')
+    await tabEval('window.__disarm(); true')
+  })
+
+  await check('dialogs', 'sign-in dialog: a sub-resource 401 never prompts (an image, a fetch and a cross-origin frame just fail)', async () => {
+    await t.dispatch('tab.new', { url: A('/subauth') })
+    s = await t.waitFor((s) => /^fetch/.test(active(s)?.title ?? '') || dialogOn('httpAuth')(s), 'the page and its fetch', 8000)
+    await sleep(1500)
+    s = await t.state()
+    assert.equal(win(s).overlay, null, 'no dialog')
+    assert.equal(active(s).title, 'fetch:401', 'the fetch got the 401')
+    for (const realm of ['img', 'fetch', 'frame']) assert.ok(S.state.denied[realm] >= 1, `the ${realm} request reached the server`)
+  })
+
+  await check('dialogs', 'sign-in dialog: a background tab that gets a 401 waits for its tab and never switches tabs', async () => {
+    const front = await open(A('/p/AuthFront'))
+    const bg = await t.dispatch('tab.new', { url: A('/deny401?realm=bg'), background: true })
+    const t0 = Date.now()
+    while (!(S.state.denied.bg >= 1) && Date.now() - t0 < 8000) await sleep(100)
+    assert.ok(S.state.denied.bg >= 1, 'the background tab asked the server')
+    await sleep(1500)
+    s = await t.state()
+    assert.equal(win(s).activeItemId, front, 'the tab in front stayed in front')
+    assert.equal(win(s).overlay, null, 'no dialog over another tab')
+    await t.dispatch('tab.activate', { id: bg })
+    s = await t.waitFor(dialogOn('httpAuth'), 'the dialog once its tab is selected', 6000)
+    assert.equal(win(s).overlay.realm, 'bg')
+    // leaving the tab takes the dialog along; coming back shows it again
+    await t.dispatch('tab.activate', { id: front })
+    await sleep(500)
+    s = await t.state()
+    assert.equal(win(s).overlay, null, 'the dialog left the screen with its tab')
+    assert.equal(win(s).activeItemId, front)
+    await t.dispatch('tab.activate', { id: bg })
+    await t.waitFor(dialogOn('httpAuth'), 'the dialog again', 6000)
+    await sleep(400)
+    await clickOverlayButton('Cancel')
+    await t.waitFor((s) => win(s).overlay === null && active(s)?.title === 'Denied bg', "the server's 401 page", 8000)
+  })
+
+  await check('dialogs', 'sign-in dialog: a page that reloads itself after Cancel is not asked again in a loop; Reload asks again', async () => {
+    await open(A('/p/BeforeLoop'))
+    await t.dispatch('tab.navigate', { url: A('/deny401?realm=loop&reload=1') })
+    await t.waitFor(dialogOn('httpAuth'), 'the sign-in dialog', 8000)
+    await sleep(400)
+    await clickOverlayButton('Cancel')
+    // the 401 page reloads itself three times; a dialog would hold a reload up, so "gave up" means none appeared
+    s = await t.waitFor((s) => active(s)?.title === 'gave up', 'the page reloaded itself to the end', 12000)
+    assert.equal(win(s).overlay, null, 'no dialog')
+    assert.ok(S.state.denied.loop >= 4, `the reloads reached the server (${S.state.denied.loop} requests)`)
+    await sleep(500)
+    await t.dispatch('tab.reload')
+    await t.waitFor(dialogOn('httpAuth'), 'asked again when the person reloads', 8000)
+    await sleep(400)
+    await clickOverlayButton('Cancel')
+    await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
+  })
+
   await check('dialogs', 'prompt(): a page asking for text gets an answer instead of an exception', async () => {
     await open(A('/prompt'))
     await clickPage('#go')
@@ -822,6 +904,51 @@ try {
     assert.equal(await tabEval('document.title'), 'opened:true', 'window.open gave the opener a handle')
     await clickPage('#close')
     await t.waitFor((s) => !s.items.some((i) => i.id === popup), 'the popup tab closed', 6000)
+  })
+
+  const titled = (s, part) => s.items.filter((i) => i.kind === 'tab' && (i.url || '').includes(part))
+  await check('windows', 'window.open: one click opens one popup at most, and so does one key press (Escape and Shift open none)', async () => {
+    const id = await open(A('/twopop'))
+    // a click as a hand makes it: the button comes up a moment after it went down
+    const at = await pageRect('#b')
+    await send('page', [{ type: 'mouseMove', ...at }, { type: 'mouseDown', ...at, button: 'left', clickCount: 1 }, { wait: 250 }, { type: 'mouseUp', ...at, button: 'left', clickCount: 1 }])
+    await t.waitFor((s) => titled(s, '/p/PopMouse').length >= 1, 'a popup from the click', 6000)
+    await sleep(1500)
+    s = await t.state()
+    assert.equal(titled(s, '/p/PopMouse').length, 1, 'one click opened ' + titled(s, '/p/PopMouse').map((i) => i.url.split('/p/')[1]).join(' and '))
+    await t.dispatch('tab.close', { id, force: true })
+    // keys: wait out the click above, so nothing but the key press can count
+    const keys = await open(A('/keypop'))
+    await sleep(5200)
+    await send('page', [...key('Escape'), ...key('Shift')])
+    await sleep(1200)
+    assert.deepEqual(await tabEval('window.__keys'), ['Escape', 'Shift'], 'the page saw both keys')
+    s = await t.state()
+    assert.equal(titled(s, '/p/Key-').length, 0, 'Escape and Shift are not user actions')
+    await send('page', [{ type: 'keyDown', keyCode: 'a' }, { wait: 150 }, { type: 'char', keyCode: 'a' }, { wait: 100 }, { type: 'keyUp', keyCode: 'a' }])
+    await t.waitFor((s) => titled(s, '/p/Key-a').length >= 1, 'a popup from the key press', 6000)
+    await sleep(1500)
+    s = await t.state()
+    assert.equal(titled(s, '/p/Key-a').length, 1, 'key down and character of one press opened ' + titled(s, '/p/Key-a').map((i) => i.url.split('/p/')[1]).join(' and '))
+    await t.dispatch('tab.close', { id: keys, force: true })
+  })
+
+  await check('windows', 'window.open: a click in a cross-origin iframe does not let another frame open a popup', async () => {
+    const id = await open(A('/frames'))
+    await sleep(800)
+    const fr = await tabEval(`(() => { const b = document.getElementById('x').getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y) } })()`)
+    // a click on plain text inside frame x, then the other frame asks for windows (with and without a referrer)
+    await clickAt('page', { x: fr.x + 100, y: fr.y + 30 })
+    await sleep(300)
+    await tabEval('window.__go(); true')
+    await sleep(1500)
+    s = await t.state()
+    assert.deepEqual(titled(s, '/p/IframeSneak').map((i) => i.url.split('/p/')[1]), [], 'the frame nobody clicked in opened nothing')
+    assert.equal(win(s).activeItemId, id)
+    // the frame that is clicked can open its own window
+    await sleep(5200)
+    await clickAt('page', { x: fr.x + 100, y: fr.y + 90 })
+    await t.waitFor((s) => titled(s, '/p/IframeOwn').length === 1, 'the clicked frame opened its popup', 6000)
   })
 
   let privateWin = null
@@ -1091,6 +1218,17 @@ try {
     await tabEval(`location.href = 'mailto:auto@example.com'; true`)
     await sleep(1000)
     assert.equal((await ev(() => globalThis.__swyr.appLinks())).length, before + 1, 'no hand-off without a click')
+  })
+
+  await check('navigation', 'app links: a page cannot open vscode or System Settings links, even with a click', async () => {
+    await open(A('/link?href=' + encodeURIComponent('vscode://file/etc/hosts') + '&second=' + encodeURIComponent('x-apple.systempreferences:com.apple.preference.security')))
+    const before = (await ev(() => globalThis.__swyr.appLinks())).length
+    await clickPage('#l')
+    await sleep(1200)
+    await clickPage('#l2')
+    await sleep(1500)
+    assert.deepEqual((await ev(() => globalThis.__swyr.appLinks())).slice(before), [], 'nothing handed to macOS')
+    assert.ok((await activeUrl()).includes('/link?href='), 'the page stayed')
   })
 
   // last of the in-app checks: in a hidden test window the native alert runs modal and is dismissed at once, and

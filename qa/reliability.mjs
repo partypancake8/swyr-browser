@@ -24,8 +24,11 @@ async function check(name, fn) {
 }
 
 // local pages, so nothing here needs the network
+/** how many times each page was asked for */
+const hits = {}
 const server = http.createServer((req, res) => {
   const n = decodeURIComponent((req.url || '/').slice(1)) || 'root'
+  hits[n] = (hits[n] ?? 0) + 1
   // the burst pages answer slowly, so a tab is still on its first load when the next ones open
   const delay = n.startsWith('burst') ? 400 + Math.floor(Math.random() * 400) : 0
   setTimeout(() => {
@@ -205,8 +208,10 @@ await check('tab renderer crash leaves the window usable', async () => {
   }
 })
 
-// (h) bug 4: tabs opened in a quick burst all end with their page title, and the warm cache stays within its cap
-await check('burst of 12 tabs keeps every title', async () => {
+// (h) bug 4: tabs opened in a quick burst all have a readable title (the page's own, or one made from the address
+// for a tab the warm cache unloaded before its page arrived), the warm cache stays within its cap, and no page is
+// asked for twice: a second request could use up a one-time link the tab was still loading
+await check('burst of 12 tabs: every row has a readable title, at most 8 views are loaded, and no page gets a second request', async () => {
   const t = await launch({ userData: tempProfile('rel-burst') })
   try {
     await t.waitFor((s) => s.windows?.length === 1, 'first window')
@@ -217,22 +222,44 @@ await check('burst of 12 tabs keeps every title', async () => {
       ids.push(await t.dispatch('tab.new', { url: P('burst' + i) }))
       maxLoaded = Math.max(maxLoaded, (await t.state()).windows[0].loaded.length)
     }
-    const want = (i) => 'Page burst' + (i + 1)
+    const own = (i) => 'Page burst' + (i + 1)
+    const made = (i) => `127.0.0.1:${server.address().port} / burst${i + 1}`
+    const readable = (title, i) => title === own(i) || title === made(i)
     let s
     try {
-      s = await t.waitFor((s) => ids.every((id, i) => s.items.find((x) => x.id === id)?.title === want(i)), 'burst titles', 20000)
+      s = await t.waitFor((s) => ids.every((id, i) => readable(s.items.find((x) => x.id === id)?.title, i)), 'burst titles', 20000)
     } catch {
       s = await t.state()
     }
-    const wrong = ids.map((id, i) => [i, s.items.find((x) => x.id === id)]).filter(([i, it]) => it?.title !== want(i))
-    // the rows on screen say the same
+    await t.waitIdle()
+    await sleep(1500)
+    s = await t.state()
+    const wrong = ids.map((id, i) => [i, s.items.find((x) => x.id === id)]).filter(([i, it]) => !readable(it?.title, i))
+    const fromAddress = ids.filter((id, i) => s.items.find((x) => x.id === id)?.title === made(i))
+    // the rows on screen say the same, and none shows a raw URL
     const rows = await jsIn(t, 'swyr://shell', `${JSON.stringify(ids)}.map((id) => document.querySelector('[data-item-id="' + id + '"]')?.innerText.trim() ?? null)`)
-    const badRows = Array.isArray(rows) ? rows.filter((r, i) => !r || !r.includes(want(i))) : ['no shell']
+    const badRows = Array.isArray(rows) ? rows.filter((r, i) => !r || r.includes('://') || !(r.includes(own(i)) || r.includes(made(i)))) : ['no shell']
     maxLoaded = Math.max(maxLoaded, s.windows[0].loaded.length)
-    const pass = wrong.length === 0 && badRows.length === 0 && maxLoaded <= 8
+    // a tab unloaded before its request left has asked for nothing yet; no page has been asked for twice
+    const requests = ids.map((_, i) => hits['burst' + (i + 1)] ?? 0)
+    const once = requests.every((n) => n <= 1)
+    // a tab named after its address gets its page's title when it is selected and loads
+    let later = 'no tab was unloaded before its page arrived'
+    let laterOk = true
+    if (fromAddress.length) {
+      const id = fromAddress[0]
+      const i = ids.indexOf(id)
+      await t.dispatch('tab.activate', { id })
+      laterOk = await t.waitFor((s) => s.items.find((x) => x.id === id)?.title === own(i), 'real title after selecting', 15000).then(() => true, () => false)
+      // and that load is the only request its page ever got
+      const loads = hits['burst' + (i + 1)] ?? 0
+      later = `${fromAddress.length} named after their address; tab ${i + 1} got its page title once selected: ${laterOk}, after ${loads} request(s) in all`
+      laterOk &&= loads === 1
+    }
+    const pass = wrong.length === 0 && badRows.length === 0 && maxLoaded <= 8 && once && laterOk
     return {
       pass,
-      detail: `${12 - wrong.length}/12 titles${wrong.length ? ' (missing: ' + wrong.map(([i, it]) => `${i + 1}=${JSON.stringify(it?.title ?? null)}`).join(', ') + ')' : ''}; rows wrong: ${badRows.length ? JSON.stringify(badRows).slice(0, 200) : 'none'}; most views loaded at once: ${maxLoaded} (cap 8)`
+      detail: `${12 - wrong.length}/12 readable titles${wrong.length ? ' (wrong: ' + wrong.map(([i, it]) => `${i + 1}=${JSON.stringify(it?.title ?? null)}`).join(', ') + ')' : ''}; rows wrong: ${badRows.length ? JSON.stringify(badRows).slice(0, 200) : 'none'}; most views loaded at once: ${maxLoaded} (cap 8); requests per page before any is selected: ${requests.join(',')}; ${later}`
     }
   } finally {
     await t.close()
@@ -268,7 +295,18 @@ await check('burst of 12 tabs keeps every title', async () => {
     }
     res.writeHead(200, { 'content-type': 'text/html' })
     const audio = n.startsWith('audio') ? '<audio id="a" src="/tone.wav" loop></audio>' : ''
-    res.end(`<!doctype html><title>Page ${n}</title><h1>Page ${n}</h1>${audio}<div style="height:6000px"></div>`)
+    // pages that hold work only in a script variable and ask to stay with a beforeunload listener: keep-plain
+    // objects to any beforeunload, keep-trusted only to a real one (what Chromium sends when the page is closing),
+    // keep-frame holds it in a frame from another site
+    const keep =
+      n === 'keep-plain' || n === 'keep-inner'
+        ? `<script>{ const draft = 'draft ' + Math.random(); window.__read = () => draft; addEventListener('beforeunload', (e) => { e.preventDefault() }) }</script>`
+        : n === 'keep-trusted'
+          ? `<script>{ const draft = 'draft ' + Math.random(); window.__read = () => draft; window.__asked = []; addEventListener('beforeunload', (e) => { if (e.isTrusted) { window.__asked.push(Date.now()); e.preventDefault() } }) }</script>`
+          : n === 'keep-frame'
+            ? `<script>{ const draft = 'draft ' + Math.random(); window.__read = () => draft }</script><iframe src="http://localhost:${srv.address().port}/keep-inner"></iframe>`
+            : ''
+    res.end(`<!doctype html><title>Page ${n}</title><h1>Page ${n}</h1>${audio}${keep}<div style="height:6000px"></div>`)
   })
   await new Promise((r) => srv.listen(0, '127.0.0.1', r))
   const U = (n) => `http://127.0.0.1:${srv.address().port}/${n}`
@@ -338,6 +376,50 @@ await check('burst of 12 tabs keeps every title', async () => {
       const playing = await runJs(audioId, `!document.getElementById('a').paused`).catch(() => false)
       const pass = loaded.includes(audioId) && loaded.includes(pinId) && playing === true
       return { pass, detail: `audio tab loaded ${loaded.includes(audioId)} (playing ${playing}); pinned tab loaded ${loaded.includes(pinId)}; plain tab unloaded` }
+    })
+    await check('idle unload: a page with a beforeunload listener is never unloaded (state in a script variable, any frame)', async () => {
+      const names = ['keep-plain', 'keep-trusted', 'keep-frame']
+      /** read the page's variable with no user gesture attached */
+      const quietRead = (url) =>
+        t.app.evaluate(async ({ webContents }, u) => {
+          const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === u)
+          return wc ? wc.executeJavaScript('window.__read()', false) : null
+        }, url)
+      const tabs = {}
+      for (const n of names) {
+        await t.dispatch('tab.new', { url: U(n) })
+        const s = await t.waitFor((s) => byUrl(s, n)?.title === 'Page ' + n && !s.windows[0].tabs[byUrl(s, n).id]?.loading, n + ' page')
+        tabs[n] = { id: byUrl(s, n).id }
+        // only keep-trusted is touched the way a person would (page.runJs counts as acting in the page, which is
+        // what lets a page hold up a real unload); the other two are read without that
+        tabs[n].read = n === 'keep-trusted' ? () => runJs(tabs[n].id, 'window.__read()') : () => quietRead(U(n))
+        tabs[n].draft = await tabs[n].read()
+      }
+      await t.dispatch('tab.new', { url: U('control') })
+      let s = await t.waitFor((s) => byUrl(s, 'control')?.title === 'Page control', 'control page')
+      const controlId = byUrl(s, 'control').id
+      await t.dispatch('tab.new', { url: U('front2') })
+      await t.waitFor((s) => byUrl(s, 'front2')?.title === 'Page front2', 'front page')
+      // a plain tab opened after them unloading shows the unload time has passed for all of them; then two more periods
+      await t.waitFor((s) => !s.windows[0].loaded.includes(controlId), 'control tab unloaded', 20000)
+      await sleep(7000)
+      s = await t.state()
+      const loaded = s.windows[0].loaded
+      const out = []
+      let pass = true
+      for (const n of names) {
+        const kept = loaded.includes(tabs[n].id)
+        const draft = kept ? await tabs[n].read().catch(() => null) : null
+        const intact = kept && typeof draft === 'string' && draft === tabs[n].draft
+        pass &&= intact
+        out.push(`${n}: loaded ${kept}, variable intact ${intact}`)
+      }
+      // a tab that refused is asked again no more often than once per unload period (3 s here)
+      const asked = loaded.includes(tabs['keep-trusted'].id) ? await runJs(tabs['keep-trusted'].id, 'window.__asked').catch(() => []) : []
+      const gaps = asked.slice(1).map((at, i) => at - asked[i])
+      const paced = asked.length >= 1 && gaps.every((g) => g >= 2900)
+      pass &&= paced
+      return { pass, detail: `${out.join('; ')}; the page was really asked ${asked.length} time(s), gaps ${gaps.join(',') || 'none'} ms (unload period 3000 ms)` }
     })
   } finally {
     await t.close()

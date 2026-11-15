@@ -10,6 +10,9 @@ import path from 'node:path'
 import { launch, sleep } from './harness.mjs'
 import { externalOpenKind, isScriptUrl, refusedInput, webContentMayNavigate, webContentMayOpen } from '../src/main/security/urlPolicy.ts'
 import { permissionsFor, requestPolicy, remembered } from '../src/main/sitesettings/SiteSettings.ts'
+import { startsAction } from '../src/main/security/UserGesture.ts'
+import { placeholderTitle } from '../src/main/views/lazyTitle.ts'
+import { writeFileAtomic } from '../src/main/util/atomicWrite.ts'
 
 const out = process.env.SWYR_TEST_OUT || fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-security-'))
 fs.mkdirSync(out, { recursive: true })
@@ -36,6 +39,51 @@ assert.equal(externalOpenKind('https://example.com/'), 'web')
 assert.equal(externalOpenKind('mailto:a@b.c'), 'app')
 assert.equal(externalOpenKind('zoommtg://zoom.us/join'), 'app')
 for (const u of ['file:///etc/passwd', 'javascript:1', 'smb://server/share', 'x-man-page://ls', 42]) assert.equal(externalOpenKind(u), null, String(u))
+// editor and System Settings links: from other apps and swyr's own commands, never from a link in a web page
+for (const u of ['vscode://file/etc/hosts', 'x-apple.systempreferences:com.apple.preference.security']) {
+  assert.equal(externalOpenKind(u), 'app', u)
+  assert.equal(externalOpenKind(u, true), null, u + ' from a page')
+}
+assert.equal(externalOpenKind('mailto:a@b.c', true), 'app')
+assert.equal(externalOpenKind('https://example.com/', true), 'web')
+
+step('user actions')
+// one click or key press is one action: only its first event starts one
+assert.equal(startsAction({ type: 'mouseDown' }, Infinity), 'pointer')
+assert.equal(startsAction({ type: 'mouseUp' }, Infinity), null)
+assert.equal(startsAction({ type: 'rawKeyDown', key: 'a' }, Infinity), 'key')
+assert.equal(startsAction({ type: 'char', key: 'a' }, 5), null, 'the character of a key press is the same press')
+assert.equal(startsAction({ type: 'char', key: 'a' }, Infinity), 'key', 'text with no key press of its own')
+assert.equal(startsAction({ type: 'keyUp', key: 'a' }, 5), null)
+assert.equal(startsAction({ type: 'rawKeyDown', key: 'a', isAutoRepeat: true }, 5), null, 'a held key is one press')
+for (const k of ['Escape', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock']) assert.equal(startsAction({ type: 'rawKeyDown', key: k }, Infinity), null, k)
+assert.equal(startsAction({ type: 'mouseMove' }, Infinity), null)
+assert.equal(startsAction({ type: 'mouseWheel' }, Infinity), null)
+
+step('placeholder titles')
+assert.equal(placeholderTitle('https://www.example.com/docs/getting-started.html?token=abc#top'), 'example.com / docs / getting started')
+assert.equal(placeholderTitle('http://127.0.0.1:8080/'), '127.0.0.1:8080')
+assert.equal(placeholderTitle('https://example.com/a/b/c/d/e'), 'example.com / … / d / e')
+assert.equal(placeholderTitle('data:text/html,<title>x</title>'), null)
+assert.equal(placeholderTitle('not a url'), null)
+assert.ok(!/token|:\/\//.test(placeholderTitle('https://example.com/verify?token=secret')), 'no scheme and no query')
+
+step('atomic write')
+{
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swyr-atomic-'))
+  const file = path.join(dir, 'engine.bin')
+  fs.writeFileSync(file, 'old')
+  // the target is replaced by a rename, never written in place: a hard link to the old file keeps the old bytes
+  fs.linkSync(file, path.join(dir, 'old-link'))
+  await writeFileAtomic(file, Buffer.from('new content'))
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new content')
+  assert.equal(fs.readFileSync(path.join(dir, 'old-link'), 'utf8'), 'old', 'the old file was replaced, not overwritten in place')
+  assert.deepEqual(fs.readdirSync(dir).sort(), ['engine.bin', 'old-link'], 'no temporary file left behind')
+  // a write that fails leaves the old file whole and no temporary file
+  await assert.rejects(writeFileAtomic(path.join(dir, 'missing', 'x.bin'), 'x'))
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new content')
+  fs.rmSync(dir, { recursive: true, force: true })
+}
 
 step('permission policy')
 assert.deepEqual(permissionsFor('midiSysex'), ['midi'])
