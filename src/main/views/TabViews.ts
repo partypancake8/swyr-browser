@@ -149,7 +149,10 @@ export class TabViews {
     this.saved.delete(item.id)
     if (saved && saved.entries[saved.index]?.url === url) {
       wc.navigationHistory.restore({ entries: saved.entries, index: saved.index }).catch(() => {
-        if (!wc.isDestroyed()) void wc.loadURL(url).catch(() => undefined)
+        // a restore that failed on its own falls back to the tab's URL; one aborted because the tab was sent
+        // somewhere else meanwhile (tab.navigate right after selecting it) must not take the tab back
+        const now = this.w.core.store.state.items.find((i) => i.id === item.id)
+        if (!wc.isDestroyed() && now?.url === url) void wc.loadURL(url).catch(() => undefined)
       })
       return
     }
