@@ -209,7 +209,7 @@ try {
 
   let tabs
   await check('tabs', 'tab switching: Cmd+Alt+Down/Up and Cmd+N move between tabs', async () => {
-    await open(A('/p/PopMouse'))
+    await open(A('/p/Two'))
     await open(A('/p/Three'))
     s = await t.state()
     const today = s.items.filter((i) => i.section === 'today' && i.spaceId === home && !i.parentId).sort((a, b) => a.order - b.order)

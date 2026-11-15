@@ -24,11 +24,13 @@ async function check(name, fn) {
 }
 
 // local pages, so nothing here needs the network
-/** how many times each page was asked for */
+/** how many times each page was asked for: by a tab going to it, and by anything else */
 const hits = {}
+const strays = {}
 const server = http.createServer((req, res) => {
   const n = decodeURIComponent((req.url || '/').slice(1)) || 'root'
-  hits[n] = (hits[n] ?? 0) + 1
+  if (req.headers['sec-fetch-dest'] === 'document') hits[n] = (hits[n] ?? 0) + 1
+  else strays[n] = (strays[n] ?? 0) + 1
   // the burst pages answer slowly, so a tab is still on its first load when the next ones open
   const delay = n.startsWith('burst') ? 400 + Math.floor(Math.random() * 400) : 0
   setTimeout(() => {
@@ -240,9 +242,11 @@ await check('burst of 12 tabs: every row has a readable title, at most 8 views a
     const rows = await jsIn(t, 'swyr://shell', `${JSON.stringify(ids)}.map((id) => document.querySelector('[data-item-id="' + id + '"]')?.innerText.trim() ?? null)`)
     const badRows = Array.isArray(rows) ? rows.filter((r, i) => !r || r.includes('://') || !(r.includes(own(i)) || r.includes(made(i)))) : ['no shell']
     maxLoaded = Math.max(maxLoaded, s.windows[0].loaded.length)
-    // a tab unloaded before its request left has asked for nothing yet; no page has been asked for twice
+    // each page was asked for by its tab's own load and by nothing else (a tab unloaded before its request left
+    // has asked for nothing yet)
     const requests = ids.map((_, i) => hits['burst' + (i + 1)] ?? 0)
-    const once = requests.every((n) => n <= 1)
+    const others = ids.map((_, i) => strays['burst' + (i + 1)] ?? 0)
+    const once = requests.every((n) => n <= 1) && others.every((n) => n === 0)
     // a tab named after its address gets its page's title when it is selected and loads
     let later = 'no tab was unloaded before its page arrived'
     let laterOk = true
@@ -251,15 +255,15 @@ await check('burst of 12 tabs: every row has a readable title, at most 8 views a
       const i = ids.indexOf(id)
       await t.dispatch('tab.activate', { id })
       laterOk = await t.waitFor((s) => s.items.find((x) => x.id === id)?.title === own(i), 'real title after selecting', 15000).then(() => true, () => false)
-      // and that load is the only request its page ever got
-      const loads = hits['burst' + (i + 1)] ?? 0
-      later = `${fromAddress.length} named after their address; tab ${i + 1} got its page title once selected: ${laterOk}, after ${loads} request(s) in all`
-      laterOk &&= loads === 1
+      // and that load is the one request selecting it makes
+      const loads = (hits['burst' + (i + 1)] ?? 0) - requests[i]
+      later = `${fromAddress.length} named after their address; tab ${i + 1} got its page title once selected: ${laterOk}, with ${loads} request for its load`
+      laterOk &&= loads === 1 && (strays['burst' + (i + 1)] ?? 0) === 0
     }
     const pass = wrong.length === 0 && badRows.length === 0 && maxLoaded <= 8 && once && laterOk
     return {
       pass,
-      detail: `${12 - wrong.length}/12 readable titles${wrong.length ? ' (wrong: ' + wrong.map(([i, it]) => `${i + 1}=${JSON.stringify(it?.title ?? null)}`).join(', ') + ')' : ''}; rows wrong: ${badRows.length ? JSON.stringify(badRows).slice(0, 200) : 'none'}; most views loaded at once: ${maxLoaded} (cap 8); requests per page before any is selected: ${requests.join(',')}; ${later}`
+      detail: `${12 - wrong.length}/12 readable titles${wrong.length ? ' (wrong: ' + wrong.map(([i, it]) => `${i + 1}=${JSON.stringify(it?.title ?? null)}`).join(', ') + ')' : ''}; rows wrong: ${badRows.length ? JSON.stringify(badRows).slice(0, 200) : 'none'}; most views loaded at once: ${maxLoaded} (cap 8); requests per page before any is selected: ${requests.join(',')} by their tabs, ${others.reduce((a, b) => a + b, 0)} by anything else; ${later}`
     }
   } finally {
     await t.close()
