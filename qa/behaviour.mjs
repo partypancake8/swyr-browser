@@ -709,6 +709,169 @@ try {
     await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
   })
 
+  await check('dialogs', 'sign-in dialog: a server that changes its realm after Cancel does not ask again', async () => {
+    await open(A('/p/BeforeRotate'))
+    await t.dispatch('tab.navigate', { url: A('/deny401?rotate=1&reload=1') })
+    s = await t.waitFor(dialogOn('httpAuth'), 'the sign-in dialog', 8000)
+    assert.equal(win(s).overlay.realm, 'rotate1')
+    await sleep(400)
+    await clickOverlayButton('Cancel')
+    // each reload of the 401 page names a new realm; a dialog would hold a reload up
+    s = await t.waitFor((s) => active(s)?.title === 'gave up', 'the page reloaded itself to the end', 12000)
+    assert.equal(win(s).overlay, null, 'no dialog')
+    assert.ok(S.state.denied.rotate >= 4, `the reloads reached the server (${S.state.denied.rotate} requests, a new realm each)`)
+  })
+
+  // ----- a page that asks to stay, left by every road swyr and the page have
+  const n = async () => tabEval('window.__n()')
+  /** open the vetoing page on top of another one (so Back has somewhere to go) and click its counter twice */
+  async function vetoPage(q) {
+    const id = await open(A('/p/VetoBefore' + q))
+    await t.dispatch('tab.navigate', { url: A('/veto?' + q) })
+    await t.waitFor(loadedActive('/veto?' + q), 'the vetoing page', 8000)
+    await sleep(400)
+    await clickPage('#inc')
+    await clickPage('#inc')
+    await sleep(200)
+    assert.equal(await n(), 2, 'the page counted the two clicks')
+    return id
+  }
+  const asked = async (label) => {
+    await t.waitFor(dialogOn('leavePage'), label, 6000)
+    await sleep(300)
+  }
+  const answer = async (text) => {
+    await clickOverlayButton(text)
+    await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
+    await sleep(400)
+  }
+  const kept = async (q, what) => {
+    assert.ok((await activeUrl()).endsWith('/veto?' + q), what + ': still on the page')
+    assert.equal(await n(), 2, what + ': the count held in the script is intact')
+  }
+  const mouseBack = () => tabEval(`window.dispatchEvent(new MouseEvent('mouseup', { button: 3, cancelable: true })); true`)
+  const pageMenu = (q, label) =>
+    ev(({ webContents }, url) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url)
+      wc.emit('context-menu', { preventDefault() {} }, { linkURL: '', x: 10, y: 10, isEditable: false, selectionText: '', editFlags: {} })
+    }, A('/veto?' + q)).then(() => t.dispatch('contextMenu.click', { label }))
+
+  await check('dialogs', 'leave dialog: the mouse Back button on a page that asks to stay shows Leave or Stay', async () => {
+    await vetoPage('mouse')
+    await mouseBack()
+    await asked('the leave dialog for the mouse button')
+    await answer('Stay')
+    await kept('mouse', 'Stay')
+    await mouseBack()
+    await asked('asked again')
+    await answer('Leave')
+    await t.waitFor(loadedActive('/p/VetoBeforemouse'), 'Leave went back', 6000)
+  })
+
+  await check('dialogs', 'leave dialog: context menu Reload on a page that asks to stay shows Leave or Stay', async () => {
+    await vetoPage('menureload')
+    assert.equal(await pageMenu('menureload', 'Reload'), true, 'the menu has Reload')
+    await asked('the leave dialog for Reload')
+    await answer('Stay')
+    await kept('menureload', 'Stay')
+    await pageMenu('menureload', 'Reload')
+    await asked('asked again')
+    await answer('Leave')
+    await t.waitFor(loadedActive('/veto?menureload'), 'reloaded', 6000)
+    assert.equal(await n(), 0, 'Leave reloaded the page')
+  })
+
+  await check('dialogs', 'leave dialog: context menu Back on a page that asks to stay shows Leave or Stay', async () => {
+    await vetoPage('menuback')
+    assert.equal(await pageMenu('menuback', 'Back'), true, 'the menu has Back')
+    await asked('the leave dialog for Back')
+    await answer('Stay')
+    await kept('menuback', 'Stay')
+    await pageMenu('menuback', 'Back')
+    await asked('asked again')
+    await answer('Leave')
+    await t.waitFor(loadedActive('/p/VetoBeforemenuback'), 'Leave went back', 6000)
+  })
+
+  await check('dialogs', 'leave dialog: Exit reader on a page that asks to stay shows Leave or Stay', async () => {
+    await vetoPage('reader')
+    assert.equal(await t.dispatch('page.readerMode', { enabled: true }), true, 'Reader is on')
+    await sleep(500)
+    await t.dispatch('page.readerMode', { enabled: false })
+    await asked('the leave dialog for Exit reader')
+    await answer('Stay')
+    await kept('reader', 'Stay')
+    await t.dispatch('page.readerMode', { enabled: false })
+    await asked('asked again')
+    await answer('Leave')
+    await t.waitFor(loadedActive('/veto?reader'), 'reloaded', 6000)
+    assert.equal(await n(), 0, 'Leave reloaded the page out of Reader')
+  })
+
+  await check('dialogs', 'leave dialog: an unload nobody is known to have started (unknown initiator) asks nothing and the page stays', async () => {
+    await vetoPage('unknown')
+    // wait out anything swyr noted for this tab, then reload it behind swyr's back
+    await sleep(1000)
+    await ev(({ webContents }, url) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url).reload(), A('/veto?unknown'))
+    await sleep(2000)
+    s = await t.state()
+    assert.equal(win(s).overlay, null, 'nothing is asked')
+    await kept('unknown', 'an unknown unload')
+    // a history move the page's own script starts is not announced either
+    await tabEval('history.back(); true')
+    await sleep(2000)
+    assert.equal(win(await t.state()).overlay, null, 'nothing is asked')
+    await kept('unknown', 'a script history move')
+  })
+
+  await check('dialogs', 'leave dialog: no stale replay: after a link click is refused, Leave on mouse Back goes back, not to the link', async () => {
+    // the page was reached by a typed-style navigation moments ago, and its link was clicked and refused: neither
+    // may be what Leave runs when the mouse Back button is pressed next
+    await vetoPage('stale')
+    await clickPage('#go')
+    await asked('the leave dialog for the link')
+    await answer('Stay')
+    await kept('stale', 'Stay')
+    await mouseBack()
+    await asked('the leave dialog for the mouse button')
+    await answer('Leave')
+    s = await t.waitFor((s) => !win(s).tabs[win(s).activeItemId]?.loading && !active(s)?.url?.includes('/veto?stale'), 'left the page', 6000)
+    await sleep(500)
+    assert.ok((await activeUrl()).endsWith('/p/VetoBeforestale'), 'went back, landed on ' + (await activeUrl()))
+  })
+
+  await check('dialogs', 'leave dialog: a clicked link on a page that asks to stay shows the dialog, and Leave lands on the link', async () => {
+    await vetoPage('link')
+    await clickPage('#go')
+    await asked('the leave dialog for the link')
+    await answer('Leave')
+    await t.waitFor(loadedActive('/p/VetoLink'), 'Leave went to the link', 6000)
+    // the page went there itself, so Back returns to the page it left
+    s = await t.state()
+    assert.equal(win(s).tabs[win(s).activeItemId]?.canGoBack, true)
+  })
+
+  await check('dialogs', 'leave dialog: Stay keeps the page and the state its script holds, for a link, a typed URL and Reload', async () => {
+    await vetoPage('stay')
+    await clickPage('#go')
+    await asked('the leave dialog for the link')
+    await answer('Stay')
+    await kept('stay', 'Stay after a link')
+    await typeIntoBar(A('/p/VetoTyped'))
+    await asked('the leave dialog for a typed URL')
+    await answer('Stay')
+    await kept('stay', 'Stay after a typed URL')
+    await send('page', key('R', ['meta']))
+    await asked('the leave dialog for Reload')
+    await answer('Stay')
+    await kept('stay', 'Stay after Reload')
+    // the page's own reload is asked about too
+    await tabEval('location.reload(); true')
+    await asked('the leave dialog for the page reloading itself')
+    await answer('Stay')
+    await kept('stay', 'Stay after the page reloading itself')
+  })
+
   await check('dialogs', 'prompt(): a page asking for text gets an answer instead of an exception', async () => {
     await open(A('/prompt'))
     await clickPage('#go')

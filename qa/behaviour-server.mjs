@@ -86,6 +86,16 @@ const pages = {
     '<input id="f" value="draft">',
     '<script>const stay = (e) => { e.preventDefault(); e.returnValue = "" }; addEventListener("beforeunload", stay); window.__disarm = () => removeEventListener("beforeunload", stay)</script>'
   ),
+  // a page that asks to stay (a beforeunload listener) and holds its work in a script variable: a counter the
+  // #inc button raises; with a link to leave by and enough text for Reader
+  '/veto': html(
+    'Veto',
+    '<button id="inc" style="display:block;width:300px;height:50px">count</button><a id="go" href="/p/VetoLink" style="display:block;width:300px;height:50px">link</a>' +
+      '<article><h2>An article</h2>' + '<p>This paragraph is here so that Reader has an article to show. It says nothing of interest, at some length, several times over, in plain words.</p>'.repeat(8) + '</article>',
+    `<script>{ let n = 0; window.__n = () => n
+      addEventListener('DOMContentLoaded', () => (document.getElementById('inc').onclick = () => { n++ }))
+      addEventListener('beforeunload', (e) => { e.preventDefault() }) }</script>`
+  ),
   // one click, three requests for a window: on mouse down, again a moment later (by then the mouse is up), and on click
   '/twopop': html(
     'Two popups',
@@ -162,8 +172,11 @@ export async function startServers() {
     }
     if (p === '/deny401') {
       // never lets anyone in: 401 for a realm of the caller's choosing; reload=1: the 401 page reloads itself three times
-      const realm = (u.searchParams.get('realm') || 'denied').replace(/[^\w-]/g, '')
-      state.denied[realm] = (state.denied[realm] ?? 0) + 1
+      // rotate=1: a new realm name on every request, counted under "rotate"
+      const rotate = Boolean(u.searchParams.get('rotate'))
+      const realm = rotate ? 'rotate' + ((state.denied.rotate ?? 0) + 1) : (u.searchParams.get('realm') || 'denied').replace(/[^\w-]/g, '')
+      const counted = rotate ? 'rotate' : realm
+      state.denied[counted] = (state.denied[counted] ?? 0) + 1
       const again = u.searchParams.get('reload')
         ? `<script>const n = Number(sessionStorage.getItem('again') || 0); if (n < 3) { sessionStorage.setItem('again', n + 1); setTimeout(() => location.reload(), 300) } else document.title = 'gave up'</script>`
         : ''
