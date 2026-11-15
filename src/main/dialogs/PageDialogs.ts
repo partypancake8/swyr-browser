@@ -4,12 +4,18 @@
 // Without them Electron cancels both on its own: a page with a beforeunload handler silently refused every
 // navigation swyr started (typed URLs, Back, Reload), tabs closed without asking, and sites behind a password
 // could never be signed in to.
+//
+// Sign-in is asked only for the page a tab is going to (a main-frame navigation): images, scripts, fetches and
+// frames that answer 401 just fail, as they would for a page nobody is looking at. The dialog belongs to its tab:
+// it waits for a background tab to be selected and never switches tabs. A Cancel is remembered for that tab, site
+// and realm until the person navigates the tab again, so a page cannot ask over and over.
 import { app, type WebContents } from 'electron'
 import type { DialogOverlay } from '@shared/types'
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
 import { classify } from '../security/IpcGuard'
 import { newId } from '../util/id'
+import { gestureAt } from '../security/UserGesture'
 
 interface LeavePrompt {
   kind: 'leave'
@@ -32,8 +38,21 @@ interface AuthPrompt {
 type Prompt = LeavePrompt | AuthPrompt
 
 const queues = new Map<SwyrWindow, Prompt[]>()
-/** contents whose next beforeunload is already answered Leave */
-const approved = new WeakSet<WebContents>()
+/**
+ * contents where the person answered Leave: the beforeunload of the navigation or close that answer was for is let
+ * through, once. The approval ends when that beforeunload has run, when the navigation starts (so its beforeunload
+ * is over), or after APPROVAL_MS when Leave led to no navigation at all; it never reaches a later page.
+ */
+const approved = new WeakMap<WebContents, NodeJS.Timeout>()
+const APPROVAL_MS = 3000
+/** background pages being closed to free memory (closeUnlessVetoed): a page that objects stays, and nobody is asked */
+const quietCloses = new WeakMap<WebContents, () => void>()
+/** the main-frame navigation each tab has under way (the only request that may ask to sign in) */
+const mainNavigation = new WeakMap<WebContents, string>()
+/** sign-ins the person cancelled, per tab: "proxy|host|realm" and when; forgotten when the person navigates the tab */
+const cancelledAuth = new WeakMap<WebContents, { at: number; keys: Set<string> }>()
+/** a sign-in dialog being taken off screen because its tab is no longer selected (it is not an answer) */
+let parking: Prompt | null = null
 /** the navigation or close swyr last started in a contents, to run again after Leave */
 const pending = new WeakMap<WebContents, { at: number; run: () => void }>()
 /** a link or form the page itself started (renderer navigations do not pass through swyr's commands) */
@@ -65,13 +84,40 @@ function windowOf(wc: WebContents): SwyrWindow | undefined {
 
 const showing = (w: SwyrWindow, p: Prompt): boolean => w.overlayState?.kind === 'dialog' && w.overlayState.promptId === p.id
 
+function approve(wc: WebContents): void {
+  revoke(wc)
+  const timer = setTimeout(() => approved.delete(wc), APPROVAL_MS)
+  timer.unref()
+  approved.set(wc, timer)
+}
+
+function revoke(wc: WebContents): boolean {
+  const timer = approved.get(wc)
+  if (!timer) return false
+  clearTimeout(timer)
+  approved.delete(wc)
+  return true
+}
+
+/** whether the tab of a prompt's page is one the person is looking at (the active tab, or a pane of the active split) */
+function selected(w: SwyrWindow, p: Prompt): boolean {
+  const itemId = w.tabs.idOf(p.wc)
+  return Boolean(itemId) && (w.focusedItemId() === itemId || w.activeItemId === itemId || w.tabs.visible().includes(itemId as string))
+}
+
+/** Leave is asked at once (the person just started that navigation or close); a sign-in waits for its tab */
+const ready = (w: SwyrWindow, p: Prompt): boolean => p.kind === 'leave' || selected(w, p)
+
 function show(w: SwyrWindow): void {
-  const head = queues.get(w)?.[0]
-  if (!head || w.closed || showing(w, head)) return
-  // the page that asks is brought to the front first, so the question is next to it
+  const q = queues.get(w)
+  if (!q || w.closed || q.some((p) => showing(w, p))) return
+  const head = q.find((p) => ready(w, p))
+  if (!head) return
+  // a page that asks to stay is brought to the front first, so the question is next to it (its close or navigation
+  // was started by the person); a sign-in never moves the person to another tab
   const itemId = w.tabs.idOf(head.wc)
-  if (itemId && w.focusedItemId() !== itemId && w.activeItemId !== itemId) w.activate(itemId, { focus: false })
-  w.openOverlay(overlayFor(head))
+  if (head.kind === 'leave' && itemId && !selected(w, head)) w.activate(itemId, { focus: false })
+  if (!q.some((p) => showing(w, p))) w.openOverlay(overlayFor(head))
 }
 
 function enqueue(w: SwyrWindow, p: Prompt): void {
@@ -79,12 +125,29 @@ function enqueue(w: SwyrWindow, p: Prompt): void {
   q.push(p)
   queues.set(w, q)
   watch(p.wc)
-  if (q.length === 1 && (!w.overlayState || w.overlayState.kind === 'toast')) show(w)
-  else if (q.length === 1) w.openOverlay(overlayFor(p))
+  if (!ready(w, p) || q.some((x) => showing(w, x))) return
+  if (!w.overlayState || w.overlayState.kind === 'toast') show(w)
+  else if (!q.some((x) => x !== p && ready(w, x))) w.openOverlay(overlayFor(p))
+}
+
+/** the window's selected tab changed: a sign-in waiting for the tab now selected is asked, one for a tab left behind waits */
+export function onTabSelected(w: SwyrWindow): void {
+  const q = queues.get(w)
+  if (!q?.length || w.closed) return
+  const left = q.find((p) => p.kind === 'auth' && showing(w, p) && !selected(w, p))
+  if (left) {
+    parking = left
+    try {
+      w.closeOverlay(false)
+    } finally {
+      parking = null
+    }
+  }
+  if (!w.overlayState || w.overlayState.kind === 'toast') show(w)
 }
 
 /** answer a prompt: leave (true) or stay (false); for auth, credentials or nothing (cancel) */
-function settle(w: SwyrWindow, p: Prompt, answer: { leave?: boolean; username?: string; password?: string }): void {
+function settle(w: SwyrWindow, p: Prompt, answer: { leave?: boolean; username?: string; password?: string; cancelled?: boolean }): void {
   const q = queues.get(w) ?? []
   const i = q.indexOf(p)
   if (i < 0) return
@@ -94,11 +157,12 @@ function settle(w: SwyrWindow, p: Prompt, answer: { leave?: boolean; username?: 
   if (wasShowing) w.closeOverlay()
   if (p.kind === 'leave') {
     if (answer.leave && !p.wc.isDestroyed()) {
-      approved.add(p.wc)
+      approve(p.wc)
       try {
         p.proceed()
       } catch {
-        /* the tab went away meanwhile */
+        // the tab went away meanwhile, or nothing was started: the answer is not kept for anything else
+        revoke(p.wc)
       }
     } else if (!p.wc.isDestroyed()) {
       // Stay: the tab keeps showing the page, so its URL in the sidebar goes back to that page
@@ -106,6 +170,12 @@ function settle(w: SwyrWindow, p: Prompt, answer: { leave?: boolean; username?: 
     }
   } else {
     const ok = typeof answer.username === 'string'
+    if (!ok && answer.cancelled && !p.wc.isDestroyed()) {
+      const c = cancelledAuth.get(p.wc) ?? { at: 0, keys: new Set<string>() }
+      c.at = Date.now()
+      c.keys.add(authKey(p.proxy, p.host, p.realm))
+      cancelledAuth.set(p.wc, c)
+    }
     for (const cb of p.callbacks.splice(0)) {
       try {
         if (ok) cb(answer.username, answer.password ?? '')
@@ -116,6 +186,14 @@ function settle(w: SwyrWindow, p: Prompt, answer: { leave?: boolean; username?: 
     }
   }
   if (!w.closed && q.length && !w.overlayState) show(w)
+}
+
+const sansHash = (url: string): string => url.split('#')[0]
+const authKey = (proxy: boolean, host: string, realm: string): string => `${proxy ? 'proxy' : 'site'}|${host}|${realm}`
+
+/** the person navigated the tab (address field, Back, Reload, a link they clicked): cancelled sign-ins may be asked again */
+function personNavigated(wc: WebContents): void {
+  cancelledAuth.delete(wc)
 }
 
 function revertItemUrl(w: SwyrWindow, wc: WebContents): void {
@@ -143,7 +221,37 @@ function watch(wc: WebContents): void {
 /** run a navigation swyr starts in a tab, remembering it so it can run again if the page asks to stay first */
 export function startNavigation(wc: WebContents, run: () => void): void {
   pending.set(wc, { at: Date.now(), run })
+  quietCloses.delete(wc)
+  personNavigated(wc)
   run()
+}
+
+/**
+ * close a background page to free its memory, only if the page agrees: its beforeunload handlers run (in every
+ * frame), and if any of them asks to stay the page stays exactly as it is and nobody is asked. Resolves true once
+ * the page is gone, false when it objected or did not answer within waitMs (a page that answers later still stays
+ * if it objects).
+ */
+export function closeUnlessVetoed(wc: WebContents, waitMs = 3000): Promise<boolean> {
+  if (wc.isDestroyed()) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    let done = false
+    const finish = (closed: boolean, keepMark = false): void => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      wc.off('destroyed', onDestroyed)
+      // a page still running its handlers keeps the mark, so a late objection is honoured too
+      if (!keepMark && quietCloses.get(wc) === veto) quietCloses.delete(wc)
+      resolve(closed)
+    }
+    const veto = (): void => finish(false)
+    const onDestroyed = (): void => finish(true)
+    const timer = setTimeout(() => finish(wc.isDestroyed(), true), waitMs)
+    quietCloses.set(wc, veto)
+    wc.once('destroyed', onDestroyed)
+    wc.close({ waitForBeforeUnload: true })
+  })
 }
 
 /**
@@ -152,7 +260,9 @@ export function startNavigation(wc: WebContents, run: () => void): void {
  * or 'asking' while the dialog is on screen.
  */
 export function closeAsking(wc: WebContents | undefined, proceed: () => unknown): Promise<'closed' | 'asking'> {
-  if (!wc || wc.isDestroyed() || wc.isCrashed() || !windowOf(wc) || approved.has(wc)) return Promise.resolve(proceed()).then(() => 'closed' as const)
+  // an approval given for this close (Leave) is used up here
+  if (!wc || wc.isDestroyed() || wc.isCrashed() || !windowOf(wc) || revoke(wc)) return Promise.resolve(proceed()).then(() => 'closed' as const)
+  quietCloses.delete(wc)
   return new Promise((resolve) => {
     let done = false
     const finish = (how: 'closed' | 'asking'): void => {
@@ -188,8 +298,15 @@ function asking(wc: WebContents): boolean {
 }
 
 function onWillPreventUnload(e: Electron.Event, wc: WebContents): void {
-  if (approved.has(wc)) {
-    approved.delete(wc)
+  // a background page being closed to free memory objects: it stays (not calling preventDefault keeps the page)
+  const quiet = quietCloses.get(wc)
+  if (quiet) {
+    quietCloses.delete(wc)
+    quiet()
+    return
+  }
+  // the person already answered Leave for this navigation or close
+  if (revoke(wc)) {
     e.preventDefault()
     return
   }
@@ -218,7 +335,9 @@ export function onDialogOverlayClosed(w: SwyrWindow, closed: { kind: string; pro
   const q = queues.get(w)
   if (!q?.length) return
   const p = closed?.kind === 'dialog' ? q.find((x) => x.id === closed.promptId) : undefined
-  if (p) return settle(w, p, {})
+  // a sign-in taken off screen with its tab keeps waiting; a dismissed question answers Stay or Cancel
+  if (p && p === parking) return
+  if (p) return settle(w, p, { cancelled: true })
   setImmediate(() => {
     if (!w.closed && !w.overlayState) show(w)
   })
@@ -240,7 +359,7 @@ export function respondLeave(w: SwyrWindow | undefined, promptId: string | undef
 export function respondAuth(w: SwyrWindow | undefined, promptId: string | undefined, creds: { username: string; password: string } | null): boolean {
   const p = w && queues.get(w)?.find((x) => x.kind === 'auth' && (!promptId || x.id === promptId))
   if (!w || !p) return false
-  settle(w, p, creds ? { username: creds.username, password: creds.password } : {})
+  settle(w, p, creds ? { username: creds.username, password: creds.password } : { cancelled: true })
   return true
 }
 
@@ -257,23 +376,44 @@ export function installPageDialogs(core: Core): void {
   app.on('web-contents-created', (_e, wc) => {
     wc.on('will-prevent-unload', (e) => onWillPreventUnload(e, wc))
     wc.on('will-navigate', (e) => {
-      if (e.isMainFrame) lastWillNavigate.set(wc, { at: Date.now(), url: e.url })
+      if (!e.isMainFrame) return
+      lastWillNavigate.set(wc, { at: Date.now(), url: e.url })
+      quietCloses.delete(wc)
+      // a link the person clicked since the last Cancel (a page reloading itself is not the person)
+      const cancelled = cancelledAuth.get(wc)
+      if (cancelled && gestureAt(wc) > cancelled.at) personNavigated(wc)
     })
+    // the approval of a Leave is for one navigation: once that navigation starts, its beforeunload is behind it
+    wc.on('did-start-navigation', (details) => {
+      if (!details.isMainFrame || details.isSameDocument) return
+      revoke(wc)
+      mainNavigation.set(wc, sansHash(details.url))
+    })
+    wc.on('did-redirect-navigation', (details) => {
+      if (details.isMainFrame) mainNavigation.set(wc, sansHash(details.url))
+    })
+    const navigationOver = (): void => void mainNavigation.delete(wc)
+    wc.on('did-navigate', navigationOver)
+    wc.on('did-stop-loading', navigationOver)
   })
   app.on('login', (event, wc, details, authInfo, callback) => {
     const w = wc && !wc.isDestroyed() ? windowOf(wc) : undefined
     // requests with no tab behind them (service workers, Mini Windows, previews) are cancelled as before
     if (!wc || !w || w.closed) return
-    event.preventDefault()
+    // only the page the tab is going to may ask: sub-resources and frames get the server's 401 and no dialog
+    const mainFrame = (details as { isMainFrame?: boolean }).isMainFrame
+    if (!details.isRequestForNavigation || mainFrame === false || mainNavigation.get(wc) !== sansHash(details.url)) return
     const host = authInfo.port && !/:\d+$/.test(authInfo.host) ? `${authInfo.host}:${authInfo.port}` : authInfo.host
     const realm = String(authInfo.realm ?? '').slice(0, 200)
     const proxy = authInfo.isProxy === true
+    // cancelled before for this tab, and the person has not navigated it since: the request fails without asking
+    if (cancelledAuth.get(wc)?.keys.has(authKey(proxy, host, realm))) return
+    event.preventDefault()
     const same = queues.get(w)?.find((p): p is AuthPrompt => p.kind === 'auth' && p.wc === wc && p.host === host && p.realm === realm && p.proxy === proxy)
     if (same) {
       same.callbacks.push(callback)
       return
     }
-    void details
     enqueue(w, { kind: 'auth', id: newId('auth'), wc, host, realm, proxy, callbacks: [callback] })
   })
 }

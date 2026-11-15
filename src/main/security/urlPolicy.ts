@@ -1,8 +1,12 @@
 // URL policy for navigation, window.open, the command layer and external opens. No Electron imports, so
 // tests/security.mjs can load this file directly.
 
+/** app schemes a link clicked in a web page may hand to macOS */
+export const PAGE_APP_SCHEMES: readonly string[] = ['mailto', 'tel', 'sms', 'facetime', 'zoommtg', 'slack', 'spotify']
+/** schemes that open an editor on a local path or a pane of System Settings: links from other apps and swyr's own commands only */
+const TRUSTED_ONLY_APP_SCHEMES: readonly string[] = ['vscode', 'x-apple.systempreferences'] // not page: a web page never reaches these
 /** schemes link.openExternal hands to macOS besides http and https */
-export const EXTERNAL_APP_SCHEMES: readonly string[] = ['mailto', 'tel', 'sms', 'facetime', 'zoommtg', 'slack', 'spotify', 'vscode', 'x-apple.systempreferences']
+export const EXTERNAL_APP_SCHEMES: readonly string[] = [...PAGE_APP_SCHEMES, ...TRUSTED_ONLY_APP_SCHEMES]
 
 /** data: URLs that only ever render as an image (svg can carry script, so it is not here) */
 const SAFE_DATA = /^data:image\/(png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,]/
@@ -75,8 +79,11 @@ export function webContentMayNavigate(target: string, current: string): boolean 
   return true
 }
 
-/** what link.openExternal does with a URL: open it as a web page, hand it to another app, or refuse it */
-export function externalOpenKind(url: unknown): 'web' | 'app' | null {
+/**
+ * what link.openExternal does with a URL: open it as a web page, hand it to another app, or refuse it.
+ * fromPage: a web page asked (a link clicked in it), so only the schemes in PAGE_APP_SCHEMES go to another app
+ */
+export function externalOpenKind(url: unknown, fromPage = false): 'web' | 'app' | null {
   if (typeof url !== 'string' || url.length > 8192) return null
   const scheme = schemeOf(url)
   if (scheme === 'http' || scheme === 'https') {
@@ -86,7 +93,7 @@ export function externalOpenKind(url: unknown): 'web' | 'app' | null {
       return null
     }
   }
-  return EXTERNAL_APP_SCHEMES.includes(scheme) ? 'app' : null
+  return (fromPage ? PAGE_APP_SCHEMES : EXTERNAL_APP_SCHEMES).includes(scheme) ? 'app' : null
 }
 
 function sameOrigin(a: string, b: string): boolean {

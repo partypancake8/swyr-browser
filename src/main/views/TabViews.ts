@@ -12,9 +12,10 @@ import { isErrorPageUrl, showErrorPage } from '../errorpage/ErrorPage'
 import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
-import { fetchTitle } from './lazyTitle'
-import { hasGesture } from '../security/UserGesture'
+import { placeholderTitle } from './lazyTitle'
+import { takeGesture } from '../security/UserGesture'
 import { popupContents, popupTab } from '../commands/popups'
+import { closeUnlessVetoed } from '../dialogs/PageDialogs'
 
 export const WARM_CACHE = 8
 /** test runs may shrink the warm cache (SWYR_WARM_TABS) to stay under a machine's renderer process limit */
@@ -31,10 +32,18 @@ export const UNLOAD_AFTER_MS = (TEST ? positive(process.env.SWYR_TAB_UNLOAD_MS) 
 export const UNLOAD_RSS_MB = (TEST ? positive(process.env.SWYR_TAB_UNLOAD_RSS_MB) : undefined) ?? 4096
 const UNLOAD_TICK_MS = Math.min(60000, Math.max(250, Math.round(UNLOAD_AFTER_MS / 4)))
 
-/** whether the page holds something a reload would lose: edited form fields, a focused editor, an onbeforeunload handler */
+/**
+ * whether a frame holds something a reload would lose, run in every frame of the page: a beforeunload handler that
+ * asks to stay (however it was added: the handlers are asked with a beforeunload event made for the purpose, since
+ * Chromium only lets a page that was clicked in hold up a real unload), edited form fields, a focused editor
+ */
 const UNSAVED_WORK = `(() => {
   try {
     if (typeof window.onbeforeunload === 'function') return true
+    const ask = document.createEvent('BeforeUnloadEvent')
+    ask.initEvent('beforeunload', false, true)
+    window.dispatchEvent(ask)
+    if (ask.defaultPrevented || (ask.returnValue !== '' && ask.returnValue != null && ask.returnValue !== true)) return true
     const a = document.activeElement
     if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))) return true
     for (const e of document.querySelectorAll('input, textarea, select')) {
@@ -70,6 +79,8 @@ export class TabViews {
   /** navigation history (with scroll positions and form state) of tabs whose view was unloaded, restored on load */
   private readonly saved = new Map<string, SavedHistory>()
   private readonly unloading = new Set<string>()
+  /** when a tab last refused to be unloaded (unsaved work, a beforeunload handler that asked to stay) */
+  private readonly refused = new Map<string, number>()
   private readonly unloadTimer: NodeJS.Timeout
 
   constructor(private readonly w: SwyrWindow) {
@@ -178,6 +189,8 @@ export class TabViews {
   private mayUnload(id: string): boolean {
     const v = this.views.get(id)
     if (!v || v.webContents.isDestroyed() || this.attached.includes(id) || this.unloading.has(id)) return false
+    // a tab that refused is asked again no sooner than a full unload period later, by the timer or under memory pressure
+    if (Date.now() - (this.refused.get(id) ?? -Infinity) < UNLOAD_AFTER_MS) return false
     if (id === this.w.activeItemId || this.protectedIds().has(id) || this.w.media.pip.has(id)) return false
     const s = this.w.core.store.state
     const item = s.items.find((i) => i.id === id)
@@ -214,41 +227,54 @@ export class TabViews {
     const v = this.views.get(id)
     if (!v || !this.mayUnload(id)) return false
     const wc = v.webContents
+    const refuse = (): false => {
+      this.refused.set(id, Date.now())
+      return false
+    }
     this.unloading.add(id)
     try {
-      const unsaved = await Promise.race([
-        wc.executeJavaScript(UNSAVED_WORK).catch(() => true),
-        new Promise((r) => setTimeout(() => r(true), 2000))
-      ])
+      const unsaved = await this.unsavedWork(wc)
       this.unloading.delete(id)
-      if (unsaved !== false || this.views.get(id) !== v || !this.mayUnload(id)) {
-        // try again after another full period out of sight
-        if (this.hiddenSince.has(id)) this.hiddenSince.set(id, Date.now())
-        return false
-      }
+      if (unsaved || this.views.get(id) !== v || !this.mayUnload(id)) return refuse()
       this.unloading.add(id)
       this.saveHistory(id)
-      const closed = await new Promise<boolean>((resolve) => {
-        const done = (ok: boolean): void => {
-          clearTimeout(timer)
-          wc.off('will-prevent-unload', veto)
-          resolve(ok)
-        }
-        // not calling preventDefault keeps the page: its beforeunload handler asked to stay
-        const veto = (): void => done(false)
-        wc.once('will-prevent-unload', veto)
-        wc.once('destroyed', () => done(true))
-        const timer = setTimeout(() => done(wc.isDestroyed()), 3000)
-        wc.close({ waitForBeforeUnload: true })
-      })
+      // the page's real beforeunload handlers run too, and any of them asking to stay keeps the page
+      const closed = await closeUnlessVetoed(wc)
       if (!closed) {
         this.saved.delete(id)
-        if (this.hiddenSince.has(id)) this.hiddenSince.set(id, Date.now())
+        return refuse()
       }
-      return closed
+      return true
     } finally {
       this.unloading.delete(id)
     }
+  }
+
+  /** ask every frame of a page whether it holds unsaved work; a frame that cannot answer counts as holding some */
+  private async unsavedWork(wc: WebContents): Promise<boolean> {
+    let frames: Electron.WebFrameMain[]
+    try {
+      frames = wc.mainFrame.framesInSubtree
+    } catch {
+      return true
+    }
+    const gone = (f: Electron.WebFrameMain): boolean => {
+      try {
+        return f.isDestroyed() || f.detached
+      } catch {
+        return true
+      }
+    }
+    const answers = await Promise.all(
+      frames.map((f) =>
+        Promise.race([
+          // a frame that was removed meanwhile holds nothing; any other failure is taken as unsaved work
+          f.executeJavaScript(UNSAVED_WORK).then((r) => r !== false, () => !gone(f)),
+          new Promise<boolean>((r) => setTimeout(() => r(true), 2000))
+        ])
+      )
+    )
+    return answers.some(Boolean)
   }
 
   /**
@@ -267,6 +293,7 @@ export class TabViews {
     this.revived.delete(id)
     this.settled.delete(id)
     this.hiddenSince.delete(id)
+    this.refused.delete(id)
     this.mru = this.mru.filter((x) => x !== id)
     this.w.media.forget(id)
     try {
@@ -301,7 +328,7 @@ export class TabViews {
   /**
    * unload the least recent tabs past the warm limit. A tab still on its first load is unloaded only when the hard
    * cap (WARM_CACHE) leaves no other choice, so tabs opened in a quick burst get to finish loading and keep their
-   * titles; one that is unloaded anyway gets its title read from the page (see destroy).
+   * titles; one that is unloaded anyway is named after its address until it loads (see destroy).
    */
   private trim(current?: string): void {
     const keep = this.protectedIds()
@@ -392,11 +419,12 @@ export class TabViews {
         void core.commands.run('preview.open', { url: e.url, fromItemId: id }, this.w)
       }
     })
-    wc.setWindowOpenHandler(({ url, disposition }) => {
+    wc.setWindowOpenHandler(({ url, disposition, referrer }) => {
       // web pages open web pages only: never swyr:// pages, local files or script URLs
       if (!webContentMayOpen(url, wc.getURL())) return { action: 'deny' }
-      // the popup blocker: a page opens a tab only right after a click or key press in it, one per gesture
-      if (!hasGesture(wc, true)) {
+      // the popup blocker: a page opens a tab only right after a click or key press, one per click or key press,
+      // and only from the frame the person acted in (or one it speaks for, see UserGesture)
+      if (!takeGesture(wc, referrer?.url)) {
         this.w.toast('Pop-up blocked')
         return { action: 'deny' }
       }
@@ -487,7 +515,7 @@ export class TabViews {
 
   /**
    * close a tab's view; evicted: the warm cache unloads it and the tab stays open, so it keeps its history (it
-   * comes back with it when selected) and, if its first page never finished, the title read from that page
+   * comes back with it when selected) and, if its first page never finished, a title made from its address
    */
   destroy(id: string, evicted = false): void {
     if (evicted) this.saveHistory(id)
@@ -498,23 +526,23 @@ export class TabViews {
       if (!this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(v)
       this.attached = this.attached.filter((x) => x !== id)
     }
-    // unloaded before its first page finished: read the title from the page so the row does not fall back to the URL
+    // unloaded before its first page finished and before it had a title: the row is named after the address (site
+    // and path) rather than showing the raw URL. Nothing is requested for it: the page loads, once, when the tab is
+    // selected, and its real title replaces this one then.
     const item = this.w.core.store.state.items.find((i) => i.id === id)
-    if (evicted && !this.settled.has(id) && item && !item.title && item.url && !v.webContents.isDestroyed()) {
-      const url = item.url
-      void fetchTitle(v.webContents.session, url).then((title) => {
-        const it = this.w.core.store.state.items.find((i) => i.id === id)
-        if (title && it && !it.title && it.url === url && !this.views.has(id)) {
-          it.title = title
-          this.w.core.store.changed()
-        }
-      })
+    if (evicted && !this.settled.has(id) && item && !item.title && item.url) {
+      const title = placeholderTitle(item.url)
+      if (title) {
+        item.title = title
+        this.w.core.store.changed()
+      }
     }
     this.views.delete(id)
     this.runtime.delete(id)
     this.revived.delete(id)
     this.settled.delete(id)
     this.hiddenSince.delete(id)
+    this.refused.delete(id)
     this.mru = this.mru.filter((x) => x !== id)
     this.w.media.forget(id)
     extensionsService()?.tabRemoved(v.webContents) // round 2c
@@ -533,6 +561,7 @@ export class TabViews {
     this.runtime.clear()
     this.settled.clear()
     this.hiddenSince.clear()
+    this.refused.clear()
     this.saved.clear()
     this.mru = []
     this.attached = []

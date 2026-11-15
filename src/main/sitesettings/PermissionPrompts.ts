@@ -10,7 +10,7 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { classify } from '../security/IpcGuard'
 import { newId } from '../util/id'
 import { externalOpenKind } from '../security/urlPolicy'
-import { hasGesture } from '../security/UserGesture'
+import { takeGesture } from '../security/UserGesture'
 import { checkPolicy, decisions, isPrivateSession, markPrivateSession, originOf, permissionsFor, remembered, requestPolicy, setDecision } from './SiteSettings'
 
 export const PROMPT_TIMEOUT_MS = 60_000
@@ -180,12 +180,15 @@ function ask(core: Core, wc: WebContents, ses: Session, origin: string, perms: S
 
 const watched = new WeakSet<WebContents>()
 
-/** a page asked to open an app link: only from a tab, right after a click or key press, and only app schemes */
-function openAppLink(core: Core, wc: WebContents | null, url: string | undefined): void {
-  if (!wc || wc.isDestroyed() || !url || externalOpenKind(url) !== 'app') return
+/**
+ * a page asked to open an app link: only from a tab, right after a click or key press in the frame that asks, and
+ * only the app schemes a page may use (never an editor or System Settings link)
+ */
+function openAppLink(core: Core, wc: WebContents | null, url: string | undefined, requestingUrl: string | undefined): void {
+  if (!wc || wc.isDestroyed() || !url || externalOpenKind(url, true) !== 'app') return
   const sender = classify(wc)
   if (!sender?.w || (sender.role !== 'webPage' && sender.role !== 'previewPage')) return
-  if (!hasGesture(wc, true)) return
+  if (!takeGesture(wc, requestingUrl)) return
   void core.commands.run('link.openExternal', { url }, sender.w).catch(() => undefined)
 }
 
@@ -197,7 +200,7 @@ export function attachPermissions(core: Core, ses: Session, incognito: boolean):
     // a link to another app (mailto:, tel:, zoommtg:...) clicked in a page goes to link.openExternal, which hands
     // the short list of app schemes to macOS; Electron is never allowed to open it on its own
     if (permission === 'openExternal') {
-      openAppLink(core, wc, (details as { externalURL?: string }).externalURL)
+      openAppLink(core, wc, (details as { externalURL?: string }).externalURL, details.requestingUrl)
       return callback(false)
     }
     const mediaTypes = (details as { mediaTypes?: string[] }).mediaTypes

@@ -14,7 +14,7 @@ import { PreviewController } from '../views/PreviewView'
 import { MediaTracker } from '../media/Media'
 import { focusedPaneId, isSplit, resolveActivation, visiblePanes } from '../commands/split'
 import { forgetWindow as forgetPermissionPrompts, onOverlayClosed as onPermissionOverlayClosed } from '../sitesettings/PermissionPrompts'
-import { forgetDialogs, onDialogOverlayClosed } from '../dialogs/PageDialogs'
+import { forgetDialogs, onDialogOverlayClosed, onTabSelected } from '../dialogs/PageDialogs'
 
 export const TRAFFIC_LIGHTS = { x: 14, y: 14 }
 
@@ -222,6 +222,8 @@ export class SwyrWindow {
     }
     if (this.overlayState?.kind === 'find') this.closeOverlay(false)
     this.layout()
+    // a sign-in dialog waiting for the tab now selected is asked; one for the tab left behind waits
+    onTabSelected(this)
     if (opts.focus !== false && !this.overlayState) this.focusContent()
     this.core.scheduleBroadcast()
   }
