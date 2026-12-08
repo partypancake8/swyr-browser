@@ -10,6 +10,21 @@
      {
       "id": "space-a",
       "title": "Imported Space A",
+      "customInfo": {
+       "windowTheme": {
+        "background": {
+         "gradient": {
+          "_0": {
+           "style": { "color": { "_0": { "blendedGradient": { "_0": { "baseColors": [
+            { "red": 1, "green": 0.5, "blue": 0, "alpha": 1 },
+            { "red": -0.1, "green": 0.2, "blue": 1.2, "alpha": 1 }
+           ] } } } } },
+           "contentOverBackgroundAppearance": "dark"
+          }
+         }
+        }
+       }
+      },
       "newContainerIDs": [
        {
         "pinned": {}
