@@ -80,7 +80,7 @@ const pages = {
   '/form': html('Form', '<form method="post" action="/posted"><input name="q" id="q" value="hello"><button id="go" style="width:200px;height:60px">send</button></form>'),
   '/mailto': html('Mailto', '<a id="m" href="mailto:someone@example.com?subject=hi" style="display:block;width:300px;height:60px">mail</a>'),
   '/crash': html('Crash me'),
-  // a page that asks to stay, and can stop asking (window.__disarm) while the Leave dialog is up
+  // a page that asks to stay, and can stop asking (window.__disarm)
   '/leaveonce': html(
     'Leave once',
     '<input id="f" value="draft">',

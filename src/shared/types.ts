@@ -255,15 +255,15 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type OverlayInput = DistributiveOmit<OverlayState, 'seq'>
 
 // round 2b: sidebar, folders, archive, library, space editor
-export type DialogKind = 'rename' | 'confirmDeleteSpace' | 'confirmClearArchive' | 'liveFolder' | 'leavePage' | 'httpAuth' // round 3b: liveFolder
+export type DialogKind = 'rename' | 'confirmDeleteSpace' | 'confirmClearArchive' | 'liveFolder' | 'httpAuth' // round 3b: liveFolder
 
-/** a modal dialog drawn by the overlay view (src/renderer/overlay/dialogs); leavePage and httpAuth are a page's own questions */
+/** a modal dialog drawn by the overlay view (src/renderer/overlay/dialogs); httpAuth is a page's own question */
 export interface DialogOverlay {
   kind: 'dialog'
   dialog: DialogKind
   itemId?: string
   spaceId?: string
-  /** leavePage and httpAuth: the request being answered (page.leave, auth.respond) */
+  /** httpAuth: the request being answered (auth.respond) */
   promptId?: string
   /** httpAuth: who asks */
   host?: string

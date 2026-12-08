@@ -11,6 +11,7 @@ import type { SwyrWindow } from '../windows/SwyrWindow'
 import { activePartition, platformRuntime, testAppLinks } from '../commands/platform'
 import { partitionOf } from '../profiles/Profiles'
 import { probe as probeFrontmost, setSourceAppOverride } from '../linkrules/SourceApp'
+import { leaveTest } from '../dialogs/PageDialogs'
 
 export interface SwyrTestHook {
   getState(): TestState | null
@@ -49,6 +50,11 @@ export interface SwyrTestHook {
   appLinks?(): string[]
   /** send input events to a main window's active page, shell or overlay by window id */
   sendInputIn?(windowId: number, target: 'page' | 'shell' | 'overlay', events: Array<Electron.InputEvent & { wait?: number }>): Promise<boolean>
+  // leave question
+  /** answers for the next Leave questions, in order (replaces any left over); with none left the answer is Stay */
+  leaveAnswers?(answers: Array<'leave' | 'stay'>): void
+  /** every objection of a page to an unload so far: whether the person was asked, and whether it was let through */
+  leaveLog?(): Array<{ url: string; asked: boolean; leave: boolean; why: string; at: number }>
 }
 
 declare global {
@@ -234,6 +240,10 @@ export function installTestHook(ready: Promise<Core>, current: () => Core | null
   const target = (w: SwyrWindow | undefined, which: 'page' | 'shell' | 'overlay'): WebContents | undefined =>
     which === 'page' ? w?.activeContents() : which === 'shell' ? w?.shell.webContents : w?.overlay.webContents
   hook.appLinks = () => [...testAppLinks]
+  hook.leaveAnswers = (answers) => {
+    leaveTest.answers.splice(0, leaveTest.answers.length, ...answers.filter((a) => a === 'leave' || a === 'stay'))
+  }
+  hook.leaveLog = () => leaveTest.log.map((x) => ({ ...x }))
   hook.sendInputIn = async (windowId, which, events) => {
     const core = await ready
     return sendTo(() => core.windows.find((x) => x.id === windowId && !x.closed), which, events)

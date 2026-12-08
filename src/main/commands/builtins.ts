@@ -13,11 +13,11 @@ import { registerPageCommands } from './pages'
 import { registerDocumentCommands } from './documents' // round 3b
 import type { Core } from '../windows/WindowManager'
 import type { SwyrWindow } from '../windows/SwyrWindow'
-import { routeSplitClose } from './split'
+import { focusedPaneId, isSplit, parentSplit, routeSplitClose } from './split'
 import { registerAppCommands } from './app'
 import { registerSuggest } from '../search/Suggest'
 import { isCodeUrl } from '../security/urlPolicy'
-import { closeAsking, startNavigation } from '../dialogs/PageDialogs'
+import { closeAsking, closesAsking, startNavigation } from '../dialogs/PageDialogs'
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined)
 const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
@@ -59,6 +59,23 @@ function neighbor(_core: Core, w: SwyrWindow, item: Item, exclude: Set<string>):
   const below = order.slice(idx + 1).find((i) => !exclude.has(i.id))
   const above = [...order.slice(0, idx)].reverse().find((i) => !exclude.has(i.id))
   return below ?? above
+}
+
+/**
+ * what tab.close would close, as routeSplitClose and the plain close see it: the id to close (a pane of a split is
+ * named itself) and the pages that would end with it whose beforeunload handlers must run first
+ */
+function closedBy(core: Core, w: SwyrWindow, p: Record<string, unknown>): { id: string; pages: Electron.WebContents[] } | null {
+  const s = core.store.state
+  const explicit = str(p.id) ?? str(p.itemId)
+  const item = findItem(core, explicit, w)
+  if (!item) return null
+  const target = !explicit && isSplit(item) ? s.items.find((i) => i.id === focusedPaneId(s, item)) : item
+  if (!target) return null
+  const ids = isSplit(target) ? target.panes.itemIds : [target.id]
+  const pages = ids.map((id) => w.tabs.get(id)?.webContents).filter(closesAsking)
+  // a pane is closed by its own id; anything else keeps the way it was named
+  return { id: parentSplit(s, target) ? target.id : item.id, pages }
 }
 
 function archiveItems(core: Core, items: Item[], reason: ArchiveReason): void {
@@ -201,6 +218,12 @@ export function registerBuiltins(c: Commands): void {
   })
 
   c.register('tab.close', ({ core, w }, p) => {
+    // every page the close ends (the tab, the focused pane of a split, or every pane of a split row) gets to run its
+    // beforeunload handlers first, and one that asks to stay gets the Leave question; Stay keeps it open
+    const closing = p.force === true || !w ? null : closedBy(core, w, p)
+    if (closing && closing.pages.length) {
+      return closeAsking(closing.pages, () => core.commands.run('tab.close', { ...p, id: closing.id, force: true }, w)).then((how) => how === 'closed')
+    }
     const routed = routeSplitClose(core, w, p)
     if (routed !== undefined) return routed
     const item = findItem(core, p.id, w)
@@ -210,11 +233,6 @@ export function registerBuiltins(c: Commands): void {
       return 'window'
     }
     if (!w || !item) return false
-    // a web page gets to run its beforeunload handlers first, and one that asks to stay gets the Leave dialog
-    const page = w.tabs.get(item.id)?.webContents
-    if (p.force !== true && page && !page.isDestroyed() && /^https?:/i.test(page.getURL())) {
-      return closeAsking(page, () => core.commands.run('tab.close', { ...p, id: item.id, force: true }, w)).then((how) => how === 'closed' || how)
-    }
     if (item.section !== 'today' && p.remove !== true) {
       // pinned and favorite tabs stay in the sidebar; closing unloads them
       if (w.activeItemId === item.id) {

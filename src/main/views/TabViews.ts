@@ -13,7 +13,7 @@ import { securePrefs } from '../security/Hardening'
 import { appQuitting } from '../util/QuitGuard'
 import { webContentMayOpen } from '../security/urlPolicy'
 import { placeholderTitle } from './lazyTitle'
-import { takeGesture } from '../security/UserGesture'
+import { inputAt, takeGesture } from '../security/UserGesture'
 import { popupContents, popupTab } from '../commands/popups'
 import { closeUnlessVetoed, startNavigation } from '../dialogs/PageDialogs'
 
@@ -333,11 +333,65 @@ export class TabViews {
   private trim(current?: string): void {
     const keep = this.protectedIds()
     if (current) keep.add(current)
-    while (this.mru.length > WARM_LIMIT) {
-      const candidates = [...this.mru].reverse().filter((x) => !this.attached.includes(x) && !keep.has(x))
-      const victim = candidates.find((x) => this.settled.has(x)) ?? (this.mru.length > WARM_CACHE ? candidates[0] : undefined)
+    // tabs already on their way out (asked below, or by the idle unloading) no longer count
+    const loaded = (): number => this.mru.filter((x) => !this.unloading.has(x)).length
+    const now = Date.now()
+    while (loaded() > WARM_LIMIT) {
+      const candidates = [...this.mru]
+        .reverse()
+        .filter((x) => !this.attached.includes(x) && !keep.has(x) && !this.unloading.has(x) && now - (this.refused.get(x) ?? -Infinity) >= UNLOAD_AFTER_MS)
+      const victim = candidates.find((x) => this.settled.has(x)) ?? (loaded() > WARM_CACHE ? candidates[0] : undefined)
       if (!victim) break
-      this.destroy(victim, true)
+      if (this.mayObject(victim)) void this.evict(victim)
+      else this.destroy(victim, true)
+    }
+  }
+
+  /**
+   * whether a page could hold its unload back: a web page someone clicked or typed in (Chromium lets no other page
+   * object), or one with frames, whose clicks may not reach main as input on the tab
+   */
+  private mayObject(id: string): boolean {
+    const wc = this.views.get(id)?.webContents
+    if (!wc || wc.isDestroyed() || wc.isCrashed() || isInternalUrl(wc.getURL())) return false
+    try {
+      return inputAt(wc) > 0 || wc.mainFrame.frames.length > 0
+    } catch {
+      return true
+    }
+  }
+
+  /**
+   * the warm cache unloads a page that could object the way the idle unloading does: its beforeunload handlers run,
+   * and a page that asks to stay stays loaded (past the warm limit) and is not asked again for a full unload period
+   */
+  private async evict(id: string): Promise<void> {
+    const v = this.views.get(id)
+    if (!v) return
+    this.saveHistory(id)
+    this.nameIfUnsettled(id)
+    this.unloading.add(id)
+    try {
+      const closed = await closeUnlessVetoed(v.webContents)
+      if (!closed && this.views.get(id) === v) {
+        this.saved.delete(id)
+        this.refused.set(id, Date.now())
+      }
+    } finally {
+      this.unloading.delete(id)
+    }
+  }
+
+  /** a tab unloaded before its first page finished and before it had a title is named after its address */
+  private nameIfUnsettled(id: string): void {
+    // site and path, never the raw URL. Nothing is requested for it: the page loads, once, when the tab is selected,
+    // and its real title replaces this one then.
+    const item = this.w.core.store.state.items.find((i) => i.id === id)
+    if (this.settled.has(id) || !item || item.title || !item.url) return
+    const title = placeholderTitle(item.url)
+    if (title) {
+      item.title = title
+      this.w.core.store.changed()
     }
   }
 
@@ -526,17 +580,7 @@ export class TabViews {
       if (!this.w.win.isDestroyed()) this.w.win.contentView.removeChildView(v)
       this.attached = this.attached.filter((x) => x !== id)
     }
-    // unloaded before its first page finished and before it had a title: the row is named after the address (site
-    // and path) rather than showing the raw URL. Nothing is requested for it: the page loads, once, when the tab is
-    // selected, and its real title replaces this one then.
-    const item = this.w.core.store.state.items.find((i) => i.id === id)
-    if (evicted && !this.settled.has(id) && item && !item.title && item.url) {
-      const title = placeholderTitle(item.url)
-      if (title) {
-        item.title = title
-        this.w.core.store.changed()
-      }
-    }
+    if (evicted) this.nameIfUnsettled(id)
     this.views.delete(id)
     this.runtime.delete(id)
     this.revived.delete(id)

@@ -128,26 +128,6 @@ function ConfirmClearArchive({ vs }: { vs: ViewState }): ReactNode {
   )
 }
 
-// a page that asks to stay (beforeunload) when swyr navigates or closes its tab
-function LeavePage({ dialog }: { dialog: DialogOverlay }): ReactNode {
-  const ref = useRef<HTMLButtonElement>(null)
-  useEffect(() => ref.current?.focus(), [])
-  const answer = (leave: boolean): void => void invoke('page.leave', { promptId: dialog.promptId, leave })
-  return (
-    <Card title="Leave this page?" onClose={() => answer(false)}>
-      <p className="mb-4 text-[13px] leading-5">{`${dialog.host || 'This page'} asks you to stay. Changes you made may not be saved.`}</p>
-      <div className="flex justify-end gap-2">
-        <button className={btn} onClick={() => answer(false)}>
-          Stay
-        </button>
-        <button ref={ref} className={primary} onClick={() => answer(true)}>
-          Leave
-        </button>
-      </div>
-    </Card>
-  )
-}
-
 // HTTP basic or digest auth: the site (or a proxy) asks for a user name and password
 function HttpAuth({ dialog }: { dialog: DialogOverlay }): ReactNode {
   const [username, setUsername] = useState('')
@@ -187,8 +167,6 @@ export function Dialogs({ vs, dialog }: { vs: ViewState; dialog: DialogOverlay }
       return dialog.spaceId ? <ConfirmDeleteSpace vs={vs} spaceId={dialog.spaceId} /> : null
     case 'confirmClearArchive':
       return <ConfirmClearArchive vs={vs} />
-    case 'leavePage':
-      return <LeavePage dialog={dialog} />
     case 'httpAuth':
       return <HttpAuth dialog={dialog} />
     case 'liveFolder': // round 3b

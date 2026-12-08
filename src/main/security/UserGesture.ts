@@ -31,6 +31,8 @@ interface Activation {
 }
 
 const last = new WeakMap<WebContents, Activation>()
+/** when a person last clicked or pressed a key in the page, kept even once used up (see inputAt) */
+const lastInput = new WeakMap<WebContents, number>()
 const lastKeyDown = new WeakMap<WebContents, number>()
 const watched = new WeakSet<WebContents>()
 
@@ -100,6 +102,7 @@ export function watchGestures(wc: WebContents): void {
     const kind = startsAction(input as KeyLike, now - (lastKeyDown.get(wc) ?? 0))
     if (input.type === 'keyDown' || input.type === 'rawKeyDown') lastKeyDown.set(wc, now)
     if (!kind) return
+    lastInput.set(wc, now)
     const a: Activation = { at: now, origins: null, top: true }
     last.set(wc, a)
     // a key goes to the frame that has focus now; a click first moves focus to the frame it landed in
@@ -116,6 +119,11 @@ function live(wc: WebContents): Activation | undefined {
 /** when a person last acted in the page, if that action has not been used up or timed out (0 otherwise) */
 export function gestureAt(wc: WebContents): number {
   return live(wc)?.at ?? 0
+}
+
+/** when a person last clicked or pressed a key in the page (0: never); never used up, never set by the page itself */
+export function inputAt(wc: WebContents): number {
+  return lastInput.get(wc) ?? 0
 }
 
 /**

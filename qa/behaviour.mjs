@@ -557,48 +557,70 @@ try {
   const dlDir = path.join(t.userData, 'dl')
 
   // ----- dialogs
-  await check('dialogs', 'leave dialog: typing a URL over a page that asks to stay shows Leave this page, and Stay keeps it', async () => {
+  // the Leave question is a native sheet, answered inside Electron's will-prevent-unload; test runs never show it:
+  // the answers come from the test hook (leaveAnswers, none left: Stay) and every objection is logged (leaveLog)
+  const leaveAnswers = (list) => ev((_e, a) => globalThis.__swyr.leaveAnswers(a), list)
+  const leaveLog = () => ev(() => globalThis.__swyr.leaveLog())
+  let leaveMark = 0
+  /** answers for the next questions; questions asked from here on are what `asked` waits for */
+  const willAnswer = async (...list) => {
+    leaveMark = (await leaveLog()).length
+    await leaveAnswers(list)
+  }
+  /** wait until the person has been asked (once more since willAnswer), and return that objection */
+  async function leaveAsked(label, ms = 6000) {
+    const t0 = Date.now()
+    while (Date.now() - t0 < ms) {
+      const got = (await leaveLog()).slice(leaveMark).filter((e) => e.asked)
+      if (got.length) {
+        leaveMark += (await leaveLog()).slice(leaveMark).indexOf(got[0]) + 1
+        await sleep(300)
+        return got[0]
+      }
+      await sleep(100)
+    }
+    throw new Error('timeout waiting for ' + label)
+  }
+
+  await check('dialogs', 'leave dialog: typing a URL over a page that asks to stay asks Leave or Stay, and Stay keeps it', async () => {
     const id = await open(A('/leave'))
     await clickPage('#f')
     await send('page', typeText('x'))
     await sleep(300)
+    await willAnswer('stay')
     await typeIntoBar(A('/p/AfterLeave'))
-    s = await t.waitFor(dialogOn('leavePage'), 'the leave dialog', 6000)
-    await sleep(300)
-    await clickOverlayButton('Stay')
-    s = await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
+    await leaveAsked('the leave question')
     await sleep(500)
+    s = await t.state()
     assert.ok((await activeUrl()).endsWith('/leave'), 'still on the page')
     assert.ok(s.items.find((i) => i.id === id).url.endsWith('/leave'), 'the sidebar keeps the page URL, not the refused one')
     assert.equal(await tabEval(`document.getElementById('f').value`), 'draftx', 'the typed text is still there')
+    await t.dispatch('overlay.close').catch(() => null)
   })
 
   await check('dialogs', 'leave dialog: Leave goes on to the typed URL', async () => {
+    await willAnswer('leave')
     await typeIntoBar(A('/p/AfterLeave'))
-    await t.waitFor(dialogOn('leavePage'), 'the leave dialog', 6000)
-    await sleep(300)
-    await clickOverlayButton('Leave')
+    await leaveAsked('the leave question')
     await t.waitFor(loadedActive('/p/AfterLeave'), 'the typed URL loaded', 6000)
   })
 
-  await check('dialogs', 'leave dialog: Cmd+W on a page that asks to stay asks first; Esc stays, Enter leaves and closes', async () => {
+  await check('dialogs', 'leave dialog: Cmd+W on a page that asks to stay asks first; Stay keeps it, Leave closes it', async () => {
     const id = await open(A('/leave'))
     await clickPage('#f')
     await send('page', typeText('y'))
     await sleep(300)
+    await willAnswer('stay')
     await send('page', key('W', ['meta']))
-    await t.waitFor(dialogOn('leavePage'), 'the leave dialog on close', 6000)
-    await sleep(400)
-    await send('overlay', escape())
-    s = await t.waitFor((s) => win(s).overlay === null, 'esc answered Stay', 4000)
+    await leaveAsked('the leave question on close')
     await sleep(300)
+    s = await t.state()
     assert.ok(s.items.some((i) => i.id === id), 'the tab stayed open')
     assert.equal(await tabEval(`document.getElementById('f').value`), 'drafty', 'its page and text are still there')
+    await willAnswer('leave')
     await send('page', key('W', ['meta']))
-    await t.waitFor(dialogOn('leavePage'), 'asked again', 6000)
-    await sleep(400)
-    await send('overlay', enter())
-    await t.waitFor((s) => !s.items.some((i) => i.id === id), 'Enter (Leave) closed the tab', 6000)
+    await leaveAsked('asked again')
+    await t.waitFor((s) => !s.items.some((i) => i.id === id), 'Leave closed the tab', 6000)
   })
 
   await check('dialogs', 'sign-in dialog: a site behind basic auth asks, and the right name and password load it', async () => {
@@ -632,26 +654,22 @@ try {
     await clickPage('#f')
     await send('page', typeText('x'))
     await sleep(300)
+    await willAnswer('leave')
     await typeIntoBar(A('/leaveonce?second'))
-    await t.waitFor(dialogOn('leavePage'), 'the leave dialog', 6000)
-    // the page stops asking while the dialog is up, so going on runs no beforeunload that could use the answer up
-    assert.equal(await tabEval('window.__disarm(); true'), true)
-    await sleep(300)
-    await clickOverlayButton('Leave')
+    await leaveAsked('the leave question')
     await t.waitFor(loadedActive('/leaveonce?second'), 'the typed URL loaded', 6000)
     await sleep(500)
     // the next page asks to stay too: the earlier Leave must not answer for it
     await clickPage('#f')
     await send('page', typeText('y'))
     await sleep(300)
+    await willAnswer('stay')
     await typeIntoBar(A('/p/AfterLeaveOnce'))
-    await t.waitFor(dialogOn('leavePage'), 'the next page is asked about too', 6000)
-    await sleep(300)
-    await clickOverlayButton('Stay')
-    await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
+    await leaveAsked('the next page is asked about too')
     await sleep(400)
     assert.ok((await activeUrl()).endsWith('/leaveonce?second'), 'still on the second page')
     assert.equal(await tabEval(`document.getElementById('f').value`), 'drafty', 'its text is still there')
+    await t.dispatch('overlay.close').catch(() => null)
     await tabEval('window.__disarm(); true')
   })
 
@@ -736,115 +754,129 @@ try {
     assert.equal(await n(), 2, 'the page counted the two clicks')
     return id
   }
-  const asked = async (label) => {
-    await t.waitFor(dialogOn('leavePage'), label, 6000)
-    await sleep(300)
-  }
-  const answer = async (text) => {
-    await clickOverlayButton(text)
-    await t.waitFor((s) => win(s).overlay === null, 'dialog closed', 4000)
-    await sleep(400)
-  }
   const kept = async (q, what) => {
     assert.ok((await activeUrl()).endsWith('/veto?' + q), what + ': still on the page')
     assert.equal(await n(), 2, what + ': the count held in the script is intact')
   }
-  const mouseBack = () => tabEval(`window.dispatchEvent(new MouseEvent('mouseup', { button: 3, cancelable: true })); true`)
+  /**
+   * the mouse Back button: its mouse-down reaches the page as input (a left click on an empty spot stands in, since
+   * test input cannot press the thumb buttons) and the page preload reports the button's mouse-up to main
+   */
+  const mouseBack = async (q) => {
+    await clickAt('page', { x: 600, y: 20 })
+    await sleep(100)
+    return ev(({ ipcMain, webContents }, url) => {
+      const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.mainFrame.url === url)
+      ipcMain.emit('swyr:mouseNav', { sender: wc, senderFrame: wc.mainFrame }, 'back')
+      return true
+    }, A('/veto?' + q))
+  }
   const pageMenu = (q, label) =>
     ev(({ webContents }, url) => {
       const wc = webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url)
       wc.emit('context-menu', { preventDefault() {} }, { linkURL: '', x: 10, y: 10, isEditable: false, selectionText: '', editFlags: {} })
     }, A('/veto?' + q)).then(() => t.dispatch('contextMenu.click', { label }))
 
-  await check('dialogs', 'leave dialog: the mouse Back button on a page that asks to stay shows Leave or Stay', async () => {
+  await check('dialogs', 'leave dialog: the mouse Back button on a page that asks to stay asks Leave or Stay', async () => {
     await vetoPage('mouse')
-    await mouseBack()
-    await asked('the leave dialog for the mouse button')
-    await answer('Stay')
+    await willAnswer('stay')
+    await mouseBack('mouse')
+    await leaveAsked('the leave question for the mouse button')
     await kept('mouse', 'Stay')
-    await mouseBack()
-    await asked('asked again')
-    await answer('Leave')
+    await willAnswer('leave')
+    await mouseBack('mouse')
+    await leaveAsked('asked again')
     await t.waitFor(loadedActive('/p/VetoBeforemouse'), 'Leave went back', 6000)
   })
 
-  await check('dialogs', 'leave dialog: context menu Reload on a page that asks to stay shows Leave or Stay', async () => {
+  await check('dialogs', 'leave dialog: a mouse Back button the page script makes up does nothing', async () => {
+    await vetoPage('fakebutton')
+    await willAnswer('leave')
+    await tabEval(`window.dispatchEvent(new MouseEvent('mouseup', { button: 3, cancelable: true })); true`)
+    await sleep(1500)
+    assert.equal((await leaveLog()).slice(leaveMark).length, 0, 'nothing was even started')
+    await kept('fakebutton', 'a made-up button')
+    await leaveAnswers([])
+  })
+
+  await check('dialogs', 'leave dialog: context menu Reload on a page that asks to stay asks Leave or Stay', async () => {
     await vetoPage('menureload')
+    await willAnswer('stay')
     assert.equal(await pageMenu('menureload', 'Reload'), true, 'the menu has Reload')
-    await asked('the leave dialog for Reload')
-    await answer('Stay')
+    await leaveAsked('the leave question for Reload')
     await kept('menureload', 'Stay')
+    await willAnswer('leave')
     await pageMenu('menureload', 'Reload')
-    await asked('asked again')
-    await answer('Leave')
+    await leaveAsked('asked again')
     await t.waitFor(loadedActive('/veto?menureload'), 'reloaded', 6000)
+    await sleep(400)
     assert.equal(await n(), 0, 'Leave reloaded the page')
   })
 
-  await check('dialogs', 'leave dialog: context menu Back on a page that asks to stay shows Leave or Stay', async () => {
+  await check('dialogs', 'leave dialog: context menu Back on a page that asks to stay asks Leave or Stay', async () => {
     await vetoPage('menuback')
+    await willAnswer('stay')
     assert.equal(await pageMenu('menuback', 'Back'), true, 'the menu has Back')
-    await asked('the leave dialog for Back')
-    await answer('Stay')
+    await leaveAsked('the leave question for Back')
     await kept('menuback', 'Stay')
+    await willAnswer('leave')
     await pageMenu('menuback', 'Back')
-    await asked('asked again')
-    await answer('Leave')
+    await leaveAsked('asked again')
     await t.waitFor(loadedActive('/p/VetoBeforemenuback'), 'Leave went back', 6000)
   })
 
-  await check('dialogs', 'leave dialog: Exit reader on a page that asks to stay shows Leave or Stay', async () => {
+  await check('dialogs', 'leave dialog: Exit reader on a page that asks to stay asks Leave or Stay', async () => {
     await vetoPage('reader')
     assert.equal(await t.dispatch('page.readerMode', { enabled: true }), true, 'Reader is on')
     await sleep(500)
+    await willAnswer('stay')
     await t.dispatch('page.readerMode', { enabled: false })
-    await asked('the leave dialog for Exit reader')
-    await answer('Stay')
+    await leaveAsked('the leave question for Exit reader')
     await kept('reader', 'Stay')
+    await willAnswer('leave')
     await t.dispatch('page.readerMode', { enabled: false })
-    await asked('asked again')
-    await answer('Leave')
+    await leaveAsked('asked again')
     await t.waitFor(loadedActive('/veto?reader'), 'reloaded', 6000)
+    await sleep(400)
     assert.equal(await n(), 0, 'Leave reloaded the page out of Reader')
   })
 
-  await check('dialogs', 'leave dialog: an unload nobody is known to have started (unknown initiator) asks nothing and the page stays', async () => {
+  await check('dialogs', 'leave dialog: an unload swyr did not start is asked about like any other; after Stay the page cannot ask again by itself', async () => {
     await vetoPage('unknown')
-    // wait out anything swyr noted for this tab, then reload it behind swyr's back
-    await sleep(1000)
+    // a reload behind swyr's back: Leave or Stay is about the unload under way, whoever started it
+    await willAnswer('stay')
     await ev(({ webContents }, url) => webContents.getAllWebContents().find((w) => !w.isDestroyed() && w.getURL() === url).reload(), A('/veto?unknown'))
-    await sleep(2000)
-    s = await t.state()
-    assert.equal(win(s).overlay, null, 'nothing is asked')
+    await leaveAsked('the leave question for a reload nobody asked swyr for')
     await kept('unknown', 'an unknown unload')
-    // a history move the page's own script starts is not announced either
-    await tabEval('history.back(); true')
+    // the page's own script moves it now: no question until the person acts again, and the page stays
+    await willAnswer('leave', 'leave')
+    await tabEval('history.back(); location.reload(); true')
     await sleep(2000)
-    assert.equal(win(await t.state()).overlay, null, 'nothing is asked')
-    await kept('unknown', 'a script history move')
+    assert.equal((await leaveLog()).slice(leaveMark).filter((e) => e.asked).length, 0, 'nothing is asked')
+    await kept('unknown', 'a script history move and reload')
+    await leaveAnswers([])
   })
 
   await check('dialogs', 'leave dialog: no stale replay: after a link click is refused, Leave on mouse Back goes back, not to the link', async () => {
-    // the page was reached by a typed-style navigation moments ago, and its link was clicked and refused: neither
-    // may be what Leave runs when the mouse Back button is pressed next
+    // the page's link was clicked and refused: Leave on the mouse Back button that follows goes back, nowhere else
     await vetoPage('stale')
+    await willAnswer('stay')
     await clickPage('#go')
-    await asked('the leave dialog for the link')
-    await answer('Stay')
+    await leaveAsked('the leave question for the link')
     await kept('stale', 'Stay')
-    await mouseBack()
-    await asked('the leave dialog for the mouse button')
-    await answer('Leave')
+    await willAnswer('leave')
+    await mouseBack('stale')
+    await leaveAsked('the leave question for the mouse button')
     s = await t.waitFor((s) => !win(s).tabs[win(s).activeItemId]?.loading && !active(s)?.url?.includes('/veto?stale'), 'left the page', 6000)
     await sleep(500)
     assert.ok((await activeUrl()).endsWith('/p/VetoBeforestale'), 'went back, landed on ' + (await activeUrl()))
   })
 
-  await check('dialogs', 'leave dialog: a clicked link on a page that asks to stay shows the dialog, and Leave lands on the link', async () => {
+  await check('dialogs', 'leave dialog: a clicked link on a page that asks to stay asks Leave or Stay, and Leave lands on the link', async () => {
     await vetoPage('link')
+    await willAnswer('leave')
     await clickPage('#go')
-    await asked('the leave dialog for the link')
-    await answer('Leave')
+    await leaveAsked('the leave question for the link')
     await t.waitFor(loadedActive('/p/VetoLink'), 'Leave went to the link', 6000)
     // the page went there itself, so Back returns to the page it left
     s = await t.state()
@@ -853,23 +885,26 @@ try {
 
   await check('dialogs', 'leave dialog: Stay keeps the page and the state its script holds, for a link, a typed URL and Reload', async () => {
     await vetoPage('stay')
+    await willAnswer('stay')
     await clickPage('#go')
-    await asked('the leave dialog for the link')
-    await answer('Stay')
+    await leaveAsked('the leave question for the link')
     await kept('stay', 'Stay after a link')
+    await willAnswer('stay')
     await typeIntoBar(A('/p/VetoTyped'))
-    await asked('the leave dialog for a typed URL')
-    await answer('Stay')
+    await leaveAsked('the leave question for a typed URL')
+    await t.dispatch('overlay.close').catch(() => null)
     await kept('stay', 'Stay after a typed URL')
+    await willAnswer('stay')
     await send('page', key('R', ['meta']))
-    await asked('the leave dialog for Reload')
-    await answer('Stay')
+    await leaveAsked('the leave question for Reload')
     await kept('stay', 'Stay after Reload')
-    // the page's own reload is asked about too
+    // the page reloading itself right after: not asked again, and it stays
+    await willAnswer('leave')
     await tabEval('location.reload(); true')
-    await asked('the leave dialog for the page reloading itself')
-    await answer('Stay')
-    await kept('stay', 'Stay after the page reloading itself')
+    await sleep(1500)
+    assert.equal((await leaveLog()).slice(leaveMark).filter((e) => e.asked).length, 0, 'not asked again')
+    await kept('stay', 'the page reloading itself')
+    await leaveAnswers([])
   })
 
   await check('dialogs', 'prompt(): a page asking for text gets an answer instead of an exception', async () => {

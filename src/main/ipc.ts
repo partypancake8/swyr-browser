@@ -10,7 +10,11 @@ import { UPDATE_PAGE_COMMANDS } from './updates/Updater'
 import { MAIN_ONLY_COMMANDS, handle, isCommandName, isRecord, on, rendererPayload, setGuardCore, type Sender } from './security/IpcGuard'
 import { isFile, isScriptUrl } from './security/urlPolicy'
 import { historyHas } from './commands/pages'
-import { notePageNavigation, startNavigation } from './dialogs/PageDialogs'
+import { startNavigation } from './dialogs/PageDialogs'
+import { inputAt } from './security/UserGesture'
+
+/** how soon after the mouse-down a back or forward button's mouse-up must arrive */
+const MOUSE_NAV_MS = 2000
 
 /**
  * swyr://history may reopen or remove a file:// visit that is in history: swyr itself is asking, for a URL it
@@ -66,16 +70,15 @@ export function registerIpc(core: Core): void {
     return clone(await core.commands.run(command, p, sender.w))
   })
   // page preload: mouse back/forward buttons, from tab and mini window pages only; the sender navigates its own
-  // history, so a split pane goes back in that pane
+  // history, so a split pane goes back in that pane. Only right after a real click in that page (its mouse-down
+  // reaches main as input): a page cannot fake the button to start navigations of its own from main
   on('swyr:mouseNav', ['webPage', 'internalPage', 'miniPage'], (sender, dir) => {
     if (dir !== 'back' && dir !== 'forward') return
+    if (Date.now() - inputAt(sender.wc) > MOUSE_NAV_MS) return
     const h = sender.wc.navigationHistory
-    if (dir === 'back' && h.canGoBack()) startNavigation(sender.wc, () => h.goBack())
-    if (dir === 'forward' && h.canGoForward()) startNavigation(sender.wc, () => h.goForward())
+    if (dir === 'back' && h.canGoBack()) startNavigation(sender.wc, () => h.goBack(), 'button')
+    if (dir === 'forward' && h.canGoForward()) startNavigation(sender.wc, () => h.goForward(), 'button')
   })
-  // page preload: the page's main frame is about to navigate by itself (a clicked link, a location change, its own
-  // reload). Only used to ask Leave or Stay when the page then objects to its own navigation; see PageDialogs.
-  on('swyr:navIntent', ['webPage', 'internalPage'], (sender, hint) => notePageNavigation(sender.wc, hint))
   handle('swyr:getState', ['shell', 'overlay', 'internalPage'], (sender) => (sender.w ? sender.w.viewState() : null))
 }
 
