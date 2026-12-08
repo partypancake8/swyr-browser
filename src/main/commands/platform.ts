@@ -391,6 +391,8 @@ function applyImport(core: Core, w: SwyrWindow | undefined, sidebar: ImportedSid
     })
     for (const sp of sidebar.spaces) {
       const space = makeSpace(sp.title, profileId, order, iconFromEmoji(sp.icon))
+      if (sp.theme?.colors.length) space.theme.colors = [...sp.theme.colors]
+      if (sp.theme?.appearance) space.theme.appearance = sp.theme.appearance
       order++
       st.spaces.push(space)
       created.push(space.id)

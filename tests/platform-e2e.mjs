@@ -60,6 +60,9 @@ try {
   assert.ok(folder)
   assert.ok(s.items.some((i) => i.parentId === folder.id && i.section === 'pinned'))
   assert.ok(s.items.some((i) => i.customTitle === 'Custom name'))
+  const themed = s.spaces.find((x) => x.name === 'Imported Space A')
+  assert.deepEqual(themed.theme.colors, ['#FF8000', '#0033FF'])
+  assert.equal(themed.theme.appearance, 'dark')
 
   step('profiles: new, assign to a space, delete moves spaces back')
   const alt = await t.dispatch('profile.new', { name: 'Alt' })

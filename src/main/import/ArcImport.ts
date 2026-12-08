@@ -35,6 +35,8 @@ export interface ImportedSpace {
   title: string
   /** the exported space emoji or icon name as found; the import command maps it to a Lucide icon name (iconFromEmoji) */
   icon: string | null
+  /** the exported space colours (hex) and light or dark look, when the file has them */
+  theme: ImportedTheme | null
   pinned: ImportedNode[]
   today: ImportedTab[]
 }
@@ -42,6 +44,50 @@ export interface ImportedSpace {
 export interface ImportedSidebar {
   spaces: ImportedSpace[]
   favorites: ImportedTab[]
+}
+
+export interface ImportedTheme {
+  colors: string[]
+  appearance: 'light' | 'dark' | null
+}
+
+const isRgb = (v: unknown): v is Dict => isDict(v) && typeof v.red === 'number' && typeof v.green === 'number' && typeof v.blue === 'number'
+
+function hex(c: Dict): string {
+  const ch = (x: unknown): string =>
+    Math.round(Math.min(1, Math.max(0, Number(x))) * 255)
+      .toString(16)
+      .padStart(2, '0')
+  return `#${ch(c.red)}${ch(c.green)}${ch(c.blue)}`.toUpperCase()
+}
+
+/** every colour dict under a value, in file order */
+function rgbList(v: unknown, out: Dict[] = [], depth = 0): Dict[] {
+  if (depth > 12) return out
+  if (isRgb(v)) out.push(v)
+  else if (Array.isArray(v)) for (const x of v) rgbList(x, out, depth + 1)
+  else if (isDict(v)) for (const x of Object.values(v)) rgbList(x, out, depth + 1)
+  return out
+}
+
+/** a space's exported background colours and light or dark look (customInfo.windowTheme) */
+function importedTheme(sp: Dict): ImportedTheme | null {
+  const info = isDict(sp.customInfo) ? sp.customInfo : {}
+  const win = isDict(info.windowTheme) ? info.windowTheme : {}
+  const bg = isDict(win.background) ? win.background : {}
+  const variant = Object.values(bg).find(isDict)
+  const inner = variant && isDict(variant._0) ? variant._0 : variant
+  const look = inner ? inner.contentOverBackgroundAppearance : undefined
+  const appearance = look === 'dark' || look === 'light' ? look : null
+  let colors = [...new Set(rgbList(inner && isDict(inner.style) ? inner.style : undefined).map(hex))].slice(0, 3)
+  if (!colors.length) {
+    const palette = isDict(win.primaryColorPalette) ? win.primaryColorPalette : isDict(info.primaryColorPalette) ? info.primaryColorPalette : {}
+    const mid = palette.midTone
+    if (isRgb(mid)) colors = [hex(mid)]
+  }
+  if (!colors.length && !appearance) return null
+  if (colors.length === 1) colors = [colors[0], colors[0]]
+  return { colors, appearance }
 }
 
 /** a space's exported emoji or icon name (customInfo.iconType.emoji_v2, emoji or icon) */
@@ -136,6 +182,7 @@ export function parseSidebar(root: unknown): ImportedSidebar {
     spaces.push({
       title: str(sp.title) ?? `Imported space ${spaces.length + 1}`,
       icon: importedIcon(sp),
+      theme: importedTheme(sp),
       pinned: pinnedId ? walk(pinnedId, 0, seen) : [],
       today: unpinnedId ? flatTabs(walk(unpinnedId, 0, seen)) : []
     })

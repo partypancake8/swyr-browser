@@ -49,6 +49,17 @@ test('importer: sample sidebar file', () => {
   assert.equal(a.pinned[0].children[0].url, 'https://imported-pinned.example/in-folder')
   assert.equal(a.pinned[1].customTitle, 'Custom name')
   assert.equal(a.today[0].url, 'https://imported-today.example/')
+  assert.deepEqual(a.theme, { colors: ['#FF8000', '#0033FF'], appearance: 'dark' })
+  assert.equal(sb.spaces[1].theme, null)
+})
+
+test('importer: single colour and palette fallback themes', () => {
+  const rgb = (v) => ({ red: v, green: v, blue: v, alpha: 1 })
+  const file = (customInfo) => ({ sidebar: { containers: [{ global: {} }, { spaces: [{ id: 's', title: 'S', customInfo, newContainerIDs: [] }], items: [] }] } })
+  const single = parseSidebar(file({ windowTheme: { background: { single: { _0: { style: { color: { _0: { blendedSingleColor: { _0: { color: rgb(0) } } } } }, contentOverBackgroundAppearance: 'light' } } } } }))
+  assert.deepEqual(single.spaces[0].theme, { colors: ['#000000', '#000000'], appearance: 'light' })
+  const palette = parseSidebar(file({ windowTheme: { primaryColorPalette: { midTone: rgb(1) } } }))
+  assert.deepEqual(palette.spaces[0].theme, { colors: ['#FFFFFF', '#FFFFFF'], appearance: null })
 })
 
 test('importer: defensive against junk', () => {
